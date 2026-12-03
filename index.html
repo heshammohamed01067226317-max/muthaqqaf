@@ -223,6 +223,9 @@
           <span id="headerRoundStep" class="text-[11px] text-slate-400 shrink-0">1/7</span>
         </div>
         <div class="flex items-center gap-1 shrink-0">
+          <button id="btnEmoteHeader" type="button" title="تعليقات وإيموشنز" class="hidden w-7 h-7 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 flex items-center justify-center text-xs transition">
+            💬
+          </button>
           <button id="btnSettingsHeader" type="button" title="الإعدادات" class="w-7 h-7 rounded-lg bg-slate-800/90 hover:bg-amber-500/20 border border-slate-600/50 hover:border-amber-400/60 flex items-center justify-center text-slate-200 hover:text-amber-300 transition">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
@@ -257,6 +260,27 @@
         </div>
       </div>
     </header>
+
+    <!-- Online Disconnect Alert Banner -->
+    <div id="disconnectBanner" class="hidden mb-2.5 px-3.5 py-2.5 rounded-xl bg-rose-950/90 border border-rose-400/70 flex items-center justify-between gap-2 text-xs font-bold text-rose-100 animate-enter">
+      <span id="disconnectMsg">⚠️ انقطع اتصال المنافس بالإنترنت... جاري انتظار عودته</span>
+      <button id="btnDisconnectQuit" type="button" class="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-black text-[11px] shrink-0">خروج</button>
+    </div>
+
+    <!-- Online Quick Emotes Popover -->
+    <div id="emotePopover" class="hidden mb-2.5 p-2.5 rounded-2xl glass-panel border border-amber-400/50 animate-enter">
+      <div class="flex items-center justify-between mb-2 px-1">
+        <span class="text-[11px] font-extrabold text-amber-300">💬 أرسل تعليقاً سريعاً لمنافسك</span>
+        <button id="btnCloseEmotePop" type="button" class="text-slate-400 hover:text-white text-xs font-bold px-1.5">✕</button>
+      </div>
+      <div id="emoteGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-1.5"></div>
+    </div>
+
+    <!-- Floating Emote Bubble -->
+    <div id="emoteBubble" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 hidden px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 shadow-2xl border-2 border-white/60 text-center max-w-[90vw]">
+      <div id="emoteBubbleSender" class="text-[11px] font-extrabold opacity-80"></div>
+      <div id="emoteBubbleText" class="text-base sm:text-lg font-black mt-0.5"></div>
+    </div>
 
     <!-- Dynamic Main Stage -->
     <main id="stage" class="flex-1 flex flex-col justify-center"></main>
@@ -341,6 +365,11 @@
       pendingSyncMsg: null,
       topicBase: '',
       waitBeatId: null,
+      presenceSendId: null,
+      presenceWatchId: null,
+      lastPeerSeen: 0,
+      peerDisconnected: false,
+      lastEmoteSentAt: 0,
 
       isActive() {
         return state.mode === 'online' && !!this.roomCode && !!this.client && this.connected;
@@ -350,7 +379,59 @@
         return this.myIdx === state.activePlayer;
       },
       stopPolling() {},
+      stopPresence() {
+        if (this.presenceSendId) { clearInterval(this.presenceSendId); this.presenceSendId = null; }
+        if (this.presenceWatchId) { clearInterval(this.presenceWatchId); this.presenceWatchId = null; }
+        this.peerDisconnected = false;
+        const b = $('disconnectBanner');
+        if (b) b.classList.add('hidden');
+      },
+      startPresence() {
+        this.stopPresence();
+        this.lastPeerSeen = Date.now();
+        this.peerDisconnected = false;
+        const sendTopic = this.topicBase + (this.role === 'host' ? '/host' : '/guest');
+        this.presenceSendId = setInterval(() => {
+          if (!this.isActive()) return;
+          try { this.client.publish(sendTopic, JSON.stringify({ type: 'hb', t: Date.now() }), { qos: 0 }); } catch (e) {}
+        }, 3000);
+        this.presenceWatchId = setInterval(() => {
+          if (!this.isActive() || !this.lastPeerSeen) return;
+          const silentMs = Date.now() - this.lastPeerSeen;
+          if (silentMs > 12000 && !this.peerDisconnected) {
+            this.peerDisconnected = true;
+            const oppName = state.players[this.myIdx === 0 ? 1 : 0]?.name || 'المنافس';
+            if ($('disconnectMsg')) $('disconnectMsg').textContent = `⚠️ انقطع اتصال ${oppName} بالإنترنت... جاري انتظار عودته`;
+            if ($('disconnectBanner')) $('disconnectBanner').classList.remove('hidden');
+          }
+        }, 2000);
+      },
+      markPeerAlive() {
+        this.lastPeerSeen = Date.now();
+        if (this.peerDisconnected) {
+          this.peerDisconnected = false;
+          if ($('disconnectBanner')) $('disconnectBanner').classList.add('hidden');
+          const oppName = state.players[this.myIdx === 0 ? 1 : 0]?.name || 'المنافس';
+          showToast(`✅ عاد اتصال ${oppName}!`);
+        }
+      },
+      sendEmote(emoji, text) {
+        if (!this.isActive()) return;
+        const now = Date.now();
+        if (now - this.lastEmoteSentAt < 2500) {
+          showToast('⏳ انتظر ثانيتين قبل إرسال تعليق آخر');
+          return;
+        }
+        this.lastEmoteSentAt = now;
+        const myName = state.players[this.myIdx]?.name || 'المتسابق';
+        const sendTopic = this.topicBase + (this.role === 'host' ? '/host' : '/guest');
+        try {
+          this.client.publish(sendTopic, JSON.stringify({ type: 'emote', sender: myName, emoji, text }), { qos: 0 });
+        } catch (e) {}
+        showEmoteBubble(myName, emoji, text);
+      },
       reset() {
+        this.stopPresence();
         if (this.waitBeatId) { clearInterval(this.waitBeatId); this.waitBeatId = null; }
         try {
           if (this.client) {
@@ -442,10 +523,17 @@
             if (!raw) return;
             let msg;
             try { msg = JSON.parse(raw); } catch (e) { return; }
+            this.markPeerAlive();
+            if (msg.type === 'hb') return;
+            if (msg.type === 'emote') {
+              showEmoteBubble(msg.sender, msg.emoji, msg.text);
+              return;
+            }
             if (msg.type === 'hello' && !joined) {
               joined = true;
               if (this.waitBeatId) { clearInterval(this.waitBeatId); this.waitBeatId = null; }
               c.publish(this.topicBase + '/guest', '', { retain: true });
+              this.startPresence();
               if (onGuestJoined) onGuestJoined(msg.name || 'المتسابق الثاني');
             } else if (msg.type === 'action' && this.onMessageCb) {
               this.onMessageCb({ action: msg.action });
@@ -499,7 +587,7 @@
             if (!settled) {
               settled = true;
               this.reset();
-              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.3.');
+              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.4.');
             }
           }, 11000);
 
@@ -509,6 +597,12 @@
             if (!raw) return;
             let msg;
             try { msg = JSON.parse(raw); } catch (e) { return; }
+            if (settled) this.markPeerAlive();
+            if (msg.type === 'hb') return;
+            if (msg.type === 'emote') {
+              showEmoteBubble(msg.sender, msg.emoji, msg.text);
+              return;
+            }
 
             if (!settled && (msg.type === 'room_open' || msg.type === 'sync')) {
               if (msg.createdAt && (Date.now() - msg.createdAt) > 7200000) return;
@@ -516,6 +610,7 @@
               clearTimeout(failTimer);
               if (this.waitBeatId) { clearInterval(this.waitBeatId); this.waitBeatId = null; }
               c.publish(this.topicBase + '/guest', JSON.stringify({ type: 'hello', name: guestName }), { qos: 1, retain: true });
+              this.startPresence();
               if (onConnected) onConnected();
             }
             if (msg.type === 'sync') {
@@ -1294,6 +1389,7 @@
 
       $('p1TurnTag').classList.toggle('hidden', !p1Active);
       $('p2TurnTag').classList.toggle('hidden', p1Active);
+      if ($('btnEmoteHeader')) $('btnEmoteHeader').classList.toggle('hidden', state.mode !== 'online');
     }
 
     /* ============================================================
@@ -1361,6 +1457,8 @@
       clearAllTimers();
       OnlineManager.reset();
       $('gameHeader').classList.add('hidden');
+      if ($('emotePopover')) $('emotePopover').classList.add('hidden');
+      if ($('disconnectBanner')) $('disconnectBanner').classList.add('hidden');
 
       $('stage').innerHTML = `
         <section class="relative glass-panel gold-border rounded-3xl p-5 sm:p-7 animate-enter">
@@ -1471,7 +1569,7 @@
             <div class="flex items-center gap-1.5">
               <span class="text-slate-400">تطوير وإعداد:</span>
               <span class="font-black text-amber-300">هشام سالم</span>
-              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.3</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.4</span>
             </div>
             <div class="flex items-center gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 font-bold transition">
@@ -3418,7 +3516,7 @@
           <!-- Developer Info Card -->
           <div class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/35">
             <div class="text-xs font-extrabold text-amber-300 mb-1">👨‍💻 عن مطور اللعبة</div>
-            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.3)</span></div>
+            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.4)</span></div>
             <div class="flex flex-wrap gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold">واتساب: 01067226317</a>
               <a href="https://www.facebook.com/profile.php?id=100026708318533" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/40 text-blue-200 text-xs font-bold">فيسبوك: <span dir="ltr">Hesham Salem</span></a>
@@ -3453,6 +3551,54 @@
         openSettingsModal();
       });
     }
+
+    const ONLINE_EMOTES = [
+      { emoji: '😏', text: 'مستواك مش عاجبني' },
+      { emoji: '😎', text: 'اتعلم اللعب بقى' },
+      { emoji: '🔥', text: 'ادي يعم ميسو' },
+      { emoji: '🤷', text: 'فما حاجة منعرفش' },
+      { emoji: '😂', text: 'تعالى تاني' },
+      { emoji: '👏', text: 'عاش يا بطل!' },
+      { emoji: '🤯', text: 'إجابة عالمية!' },
+      { emoji: '⏳', text: 'أسرع شوية!' }
+    ];
+
+    function showEmoteBubble(sender, emoji, text) {
+      const box = $('emoteBubble');
+      if (!box) return;
+      $('emoteBubbleSender').textContent = sender || 'المنافس';
+      $('emoteBubbleText').textContent = `${emoji} ${text}`;
+      box.classList.remove('hidden');
+      SoundEngine._tone(680, 0, 0.09, 'sine', 0.14, 920);
+      clearTimeout(box._t);
+      box._t = setTimeout(() => box.classList.add('hidden'), 3000);
+    }
+
+    (function initEmoteGrid() {
+      const grid = $('emoteGrid');
+      if (!grid) return;
+      ONLINE_EMOTES.forEach(em => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'px-2 py-2 rounded-xl bg-slate-900/90 hover:bg-amber-500/25 border border-slate-700 hover:border-amber-400 text-[11px] sm:text-xs font-extrabold text-white transition text-center';
+        b.textContent = `${em.emoji} ${em.text}`;
+        b.addEventListener('click', () => {
+          $('emotePopover').classList.add('hidden');
+          OnlineManager.sendEmote(em.emoji, em.text);
+        });
+        grid.appendChild(b);
+      });
+    })();
+
+    $('btnEmoteHeader').addEventListener('click', () => {
+      $('emotePopover').classList.toggle('hidden');
+    });
+    $('btnCloseEmotePop').addEventListener('click', () => {
+      $('emotePopover').classList.add('hidden');
+    });
+    $('btnDisconnectQuit').addEventListener('click', () => {
+      renderSetupScreen();
+    });
 
     $('btnSettingsHeader').addEventListener('click', () => openSettingsModal());
 
