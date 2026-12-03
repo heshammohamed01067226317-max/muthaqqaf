@@ -1,4 +1,4 @@
-const CACHE_NAME = 'muthaqqaf-v2';
+const CACHE_NAME = 'muthaqqaf-v4';
 const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {

@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-title" content="مثقف" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
@@ -314,172 +314,208 @@
     'use strict';
 
     /* ============================================================
-       0. ZERO-SETUP PEERJS ONLINE MULTIPLAYER (NO ACCOUNTS NEEDED)
+       0. CLOUD-RELAY ONLINE MULTIPLAYER (MQTT over WSS — 4G/Wi-Fi Proof)
+       Works across all mobile carriers & survives switching to WhatsApp!
     ============================================================ */
     const OnlineManager = {
-      peer: null,
-      conn: null,
+      client: null,
       roomCode: '',
       role: null,        // 'host' | 'guest'
       myIdx: 0,          // 0 for host, 1 for guest
       lastSeq: -1,
+      connected: false,
       onMessageCb: null,
+      topicBase: '',
 
       isActive() {
-        return state.mode === 'online' && !!this.roomCode && !!this.conn && this.conn.open;
+        return state.mode === 'online' && !!this.roomCode && !!this.client && this.connected;
       },
       isMyTurn() {
         if (!this.isActive()) return true;
         return this.myIdx === state.activePlayer;
       },
-      stopPolling() {
-        // Kept for compatibility; PeerJS is event-driven
-      },
+      stopPolling() {},
       reset() {
-        try { if (this.conn) this.conn.close(); } catch (e) {}
-        try { if (this.peer) this.peer.destroy(); } catch (e) {}
-        this.peer = null;
-        this.conn = null;
+        try {
+          if (this.client) {
+            if (this.role === 'host' && this.topicBase) {
+              // Clear retained room state cleanly
+              this.client.publish(this.topicBase + '/host', '', { retain: true });
+              this.client.publish(this.topicBase + '/guest', '', { retain: true });
+            }
+            this.client.end(true);
+          }
+        } catch (e) {}
+        this.client = null;
+        this.connected = false;
         this.roomCode = '';
         this.role = null;
         this.myIdx = 0;
         this.lastSeq = -1;
         this.onMessageCb = null;
+        this.topicBase = '';
+      },
+      _connectBroker(onReady, onFail) {
+        if (typeof mqtt === 'undefined') {
+          if (onFail) onFail('تعذر تحميل مكتبة الاتصال، تأكد من اتصالك بالإنترنت.');
+          return;
+        }
+        const brokers = [
+          'wss://broker.emqx.io:8084/mqtt',
+          'wss://broker.hivemq.com:8884/mqtt'
+        ];
+        let idx = 0;
+        let done = false;
+
+        const tryNext = () => {
+          if (idx >= brokers.length) {
+            if (!done) {
+              done = true;
+              if (onFail) onFail('تعذر الاتصال بخادم الغرف حالياً، تأكد من الإنترنت وحاول مرة أخرى.');
+            }
+            return;
+          }
+          const url = brokers[idx++];
+          const cid = 'mq_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+          let c;
+          try {
+            c = mqtt.connect(url, {
+              clientId: cid,
+              clean: true,
+              connectTimeout: 6500,
+              reconnectPeriod: 1500,
+              keepalive: 30
+            });
+          } catch (e) {
+            tryNext();
+            return;
+          }
+
+          const timer = setTimeout(() => {
+            if (!done) {
+              try { c.end(true); } catch (e) {}
+              tryNext();
+            }
+          }, 7000);
+
+          c.on('connect', () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            this.client = c;
+            this.connected = true;
+            if (onReady) onReady(c);
+          });
+
+          c.on('reconnect', () => { this.connected = true; });
+          c.on('offline', () => { this.connected = false; });
+          c.on('error', () => {
+            if (!done) {
+              clearTimeout(timer);
+              try { c.end(true); } catch (e) {}
+              tryNext();
+            }
+          });
+        };
+        tryNext();
       },
       createRoom(hostName, qDiff, onGuestJoined, onError) {
         this.reset();
-        if (typeof Peer === 'undefined') {
-          if (onError) onError('تعذر تحميل مكتبة الاتصال الأونلاين، تأكد من اتصالك بالإنترنت.');
-          return;
-        }
         const code = String(Math.floor(1000 + Math.random() * 9000));
-        const peerId = 'muthaqqaf-eg-' + code;
         this.roomCode = code;
         this.role = 'host';
         this.myIdx = 0;
         this.lastSeq = 0;
+        this.topicBase = 'muthaqqaf_eg_v2/r/' + code;
+        let joined = false;
 
-        try {
-          const peerCfg = {
-            config: {
-              iceServers: [
-                { urls: 'stun:stun.l.google.com:19302' },
-                { urls: 'stun:stun1.l.google.com:19302' },
-                { urls: 'stun:stun2.l.google.com:19302' }
-              ]
-            }
-          };
-          this.peer = new Peer(peerId, peerCfg);
-        } catch (e) {
-          if (onError) onError('تعذر بدء الاتصال الأونلاين.');
-          return;
-        }
+        this._connectBroker((c) => {
+          // Clear any old guest message, then subscribe to guest channel
+          c.publish(this.topicBase + '/guest', '', { retain: true });
+          c.subscribe(this.topicBase + '/guest', { qos: 1 });
+          // Publish retained waiting room announcement so Guest finds it even if Host switches to WhatsApp!
+          const initPayload = JSON.stringify({
+            type: 'room_open',
+            status: 'waiting',
+            hostName,
+            qDiff,
+            createdAt: Date.now()
+          });
+          c.publish(this.topicBase + '/host', initPayload, { qos: 1, retain: true });
 
-        this.peer.on('open', () => {
-          // Room is open and ready for Guest
           if (this._onOpenCb) this._onOpenCb(code);
-        });
 
-        this.peer.on('connection', (connection) => {
-          if (this.conn && this.conn.open) {
-            connection.close();
-            return;
-          }
-          this.conn = connection;
-          this.conn.on('data', (msg) => {
-            if (!msg || typeof msg !== 'object') return;
-            if (msg.type === 'hello' && onGuestJoined) {
-              onGuestJoined(msg.name || 'المتسابق الثاني');
+          c.on('message', (topic, message) => {
+            if (topic !== this.topicBase + '/guest') return;
+            const raw = message.toString();
+            if (!raw) return;
+            let msg;
+            try { msg = JSON.parse(raw); } catch (e) { return; }
+            if (msg.type === 'hello' && !joined) {
+              joined = true;
+              // Clear retained hello after reading
+              c.publish(this.topicBase + '/guest', '', { retain: true });
+              if (onGuestJoined) onGuestJoined(msg.name || 'المتسابق الثاني');
             } else if (msg.type === 'action' && this.onMessageCb) {
               this.onMessageCb({ action: msg.action });
             }
           });
-          this.conn.on('close', () => {
-            showToast('⚠️ انقطع اتصال المنافس بالغرفة.');
-          });
-        });
-
-        this.peer.on('error', (err) => {
-          const msg = (err && err.type === 'unavailable-id')
-            ? 'كود الغرفة مستخدم، اضغط إنشاء مرة أخرى.'
-            : 'تعذر الاتصال بخادم الغرف حالياً، حاول مرة أخرى.';
-          if (onError) onError(msg);
-        });
+        }, onError);
       },
       joinRoom(code, guestName, onConnected, onError) {
         this.reset();
-        if (typeof Peer === 'undefined') {
-          if (onError) onError('تعذر تحميل مكتبة الاتصال الأونلاين، تأكد من اتصالك بالإنترنت.');
-          return;
-        }
         const cleanCode = String(code || '').trim();
-        const targetId = 'muthaqqaf-eg-' + cleanCode;
         this.roomCode = cleanCode;
         this.role = 'guest';
         this.myIdx = 1;
         this.lastSeq = -1;
-
-        try {
-          const peerCfg = {
-            config: {
-              iceServers: [
-                { urls: 'stun:stun.l.google.com:19302' },
-                { urls: 'stun:stun1.l.google.com:19302' },
-                { urls: 'stun:stun2.l.google.com:19302' }
-              ]
-            }
-          };
-          this.peer = new Peer(peerCfg);
-        } catch (e) {
-          if (onError) onError('تعذر بدء الاتصال الأونلاين.');
-          return;
-        }
-
+        this.topicBase = 'muthaqqaf_eg_v2/r/' + cleanCode;
         let settled = false;
-        const failTimer = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            if (onError) onError('لم يتم العثور على الغرفة أو انتهى وقت الاتصال، تأكد من الكود.');
-          }
-        }, 9000);
 
-        this.peer.on('open', () => {
-          const connection = this.peer.connect(targetId, { reliable: true });
-          this.conn = connection;
-          connection.on('open', () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(failTimer);
-            connection.send({ type: 'hello', name: guestName });
-            if (onConnected) onConnected();
-          });
-          connection.on('data', (msg) => {
-            if (msg && msg.type === 'sync' && this.onMessageCb) {
+        this._connectBroker((c) => {
+          const failTimer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              this.reset();
+              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف أنشأ الغرفة وأن الكود صحيح.');
+            }
+          }, 8000);
+
+          c.subscribe(this.topicBase + '/host', { qos: 1 });
+
+          c.on('message', (topic, message) => {
+            if (topic !== this.topicBase + '/host') return;
+            const raw = message.toString();
+            if (!raw) return;
+            let msg;
+            try { msg = JSON.parse(raw); } catch (e) { return; }
+
+            if (!settled && (msg.type === 'room_open' || msg.type === 'sync')) {
+              // Reject stale rooms older than 2 hours
+              if (msg.createdAt && (Date.now() - msg.createdAt) > 7200000) return;
+              settled = true;
+              clearTimeout(failTimer);
+              // Send retained hello so even if Host was in WhatsApp, Host receives it on return!
+              c.publish(this.topicBase + '/guest', JSON.stringify({ type: 'hello', name: guestName }), { qos: 1, retain: true });
+              if (onConnected) onConnected();
+            }
+            if (msg.type === 'sync' && this.onMessageCb) {
               this.onMessageCb(msg);
             }
           });
-          connection.on('close', () => {
-            showToast('⚠️ انتهى الاتصال بغرفة المضيف.');
-          });
-        });
-
-        this.peer.on('error', () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(failTimer);
-          if (onError) onError('الغرفة غير موجودة أو تعذر الاتصال، تأكد من الكود.');
-        });
+        }, onError);
       },
       pushState(viewObj) {
         if (!this.isActive() || this.role !== 'host') return;
         this.lastSeq++;
         try {
-          this.conn.send({
+          const payload = JSON.stringify({
             type: 'sync',
             seq: this.lastSeq,
             players: state.players,
             view: viewObj
           });
+          this.client.publish(this.topicBase + '/host', payload, { qos: 1, retain: true });
         } catch (e) {}
       },
       sendAction(type, payload = {}) {
@@ -491,7 +527,7 @@
           payload
         };
         try {
-          this.conn.send({ type: 'action', action: act });
+          this.client.publish(this.topicBase + '/guest', JSON.stringify({ type: 'action', action: act }), { qos: 1 });
         } catch (e) {}
       },
       startPolling(cb) {
@@ -1586,9 +1622,14 @@
           <div class="text-xs font-extrabold text-emerald-300 mb-1">الغرفة مفتوحة وجاهزة!</div>
           <h3 class="text-xl font-black text-white mb-4">أرسل هذا الكود لمنافسك:</h3>
           <div class="py-4 px-6 rounded-2xl bg-slate-950 border-2 border-amber-400 text-4xl font-black tracking-[0.35em] text-amber-300 mb-3 select-all">${code}</div>
-          <button id="btnCopyRoomCode" type="button" class="px-5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-xs font-bold mb-5 transition">
-            📋 نسخ كود الغرفة
-          </button>
+          <div class="flex items-center justify-center gap-2 mb-5">
+            <button id="btnCopyRoomCode" type="button" class="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-xs font-bold transition">
+              📋 نسخ الكود
+            </button>
+            <a id="btnShareWaCode" href="https://wa.me/?text=${encodeURIComponent('تحداني في لعبة مثقف: تحدي العباقرة! 🏆\nكود الغرفة: ' + code + '\nالرابط: ' + window.location.href)}" target="_blank" rel="noopener noreferrer" class="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-xs font-bold transition">
+              💬 إرسال على واتساب
+            </a>
+          </div>
           <div class="text-sm font-bold text-sky-300 animate-pulse mb-5">⏳ في انتظار انضمام المتسابق الثاني...</div>
           <button id="btnCancelWait" type="button" class="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-rose-900/60 text-xs font-bold text-slate-300">إلغاء الغرفة</button>
         </section>
@@ -2213,15 +2254,7 @@
           });
         }
 
-        if (OnlineManager.isActive() && OnlineManager.role === 'host') {
-        OnlineManager.pushState({ type: 'wheel', roundIdx: state.roundIdx, activePlayer: state.activePlayer });
-        if (state.activePlayer === 1) {
-          spinBtn.disabled = true;
-          spinBtn.textContent = `⏳ بانتظار ${player.name} لتدوير العجلة...`;
-          window._onRemoteSpin = () => doSpin();
-        }
-      }
-      if (isAIActive()) {
+        if (isAIActive()) {
           const aiWantsJoker = canUseJoker && state.turnInRound >= 2 && Math.random() < 0.7;
           addTimeout(() => {
             if (aiWantsJoker) {
@@ -2238,6 +2271,7 @@
               jokerAllowed: !!r.jokerAllowed, jokerActive: state.jokerActiveThisTurn
             });
             if (state.activePlayer === 1) {
+              if ($('scienceJokerBox')) $('scienceJokerBox').classList.add('hidden');
               $('btnLaunchFixedQ').disabled = true;
               $('btnLaunchFixedQ').textContent = `⏳ بانتظار ${player.name}...`;
               window._onRemoteJoker = () => activateJokerForActivePlayer(() => {
@@ -2601,6 +2635,15 @@
       };
 
       spinBtn.addEventListener('click', doSpin);
+
+      if (OnlineManager.isActive() && OnlineManager.role === 'host') {
+        OnlineManager.pushState({ type: 'wheel', roundIdx: state.roundIdx, activePlayer: state.activePlayer });
+        if (state.activePlayer === 1) {
+          spinBtn.disabled = true;
+          spinBtn.textContent = `⏳ بانتظار ${player.name} لتدوير العجلة...`;
+          window._onRemoteSpin = () => doSpin();
+        }
+      }
 
       if (isAIActive()) {
         spinBtn.disabled = true;
