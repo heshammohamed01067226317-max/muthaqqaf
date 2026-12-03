@@ -499,7 +499,7 @@
             if (!settled) {
               settled = true;
               this.reset();
-              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.2.');
+              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.3.');
             }
           }, 11000);
 
@@ -1079,9 +1079,9 @@
     ];
 
     const AI_PROFILES = {
-      easy:   { label: 'سهل',   acc: 0.50, speedMin: 3000, speedMax: 4800, thinkMin: 1700, thinkMax: 2900, pressureAvg: 5 },
-      medium: { label: 'متوسط', acc: 0.72, speedMin: 1800, speedMax: 3100, thinkMin: 1300, thinkMax: 2300, pressureAvg: 8 },
-      hard:   { label: 'صعب',   acc: 0.88, speedMin: 950,  speedMax: 1850, thinkMin: 1000, thinkMax: 1800, pressureAvg: 11 }
+      easy:   { label: 'سهل',   acc: 0.50, speedMin: 4800, speedMax: 7500, thinkMin: 5500, thinkMax: 9200, pressureAvg: 5 },
+      medium: { label: 'متوسط', acc: 0.70, speedMin: 3600, speedMax: 6000, thinkMin: 4500, thinkMax: 8000, pressureAvg: 8 },
+      hard:   { label: 'صعب',   acc: 0.85, speedMin: 2800, speedMax: 4800, thinkMin: 3800, thinkMax: 6800, pressureAvg: 11 }
     };
 
     const DIFF_LABELS = { easy: 'سهل', medium: 'متوسط', hard: 'صعب' };
@@ -1471,7 +1471,7 @@
             <div class="flex items-center gap-1.5">
               <span class="text-slate-400">تطوير وإعداد:</span>
               <span class="font-black text-amber-300">هشام سالم</span>
-              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.2</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.3</span>
             </div>
             <div class="flex items-center gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 font-bold transition">
@@ -2210,7 +2210,14 @@
       const canUseJoker = r.jokerAllowed && player.jokerAvailable;
 
       const launchBranchQuestion = (cat) => {
-        const qObj = pickQuestion(roundKey, cat);
+        // Fair paired draw: pick 2 questions from the exact same difficulty tier for each branch so both players get identical difficulty fairness!
+        if (!state._branchPair || state._branchPair.key !== `${roundKey}:${cat}` || !state._branchPair.items.length) {
+          const qA = pickQuestion(roundKey, cat);
+          const qB = pickQuestion(roundKey, cat);
+          const pair = Math.random() < 0.5 ? [qA, qB] : [qB, qA];
+          state._branchPair = { key: `${roundKey}:${cat}`, items: pair };
+        }
+        const qObj = state._branchPair.items.shift();
         renderTimedQuestion({
           badge: `${r.icon} ${r.title} • ${cat}`,
           question: qObj,
@@ -2572,13 +2579,20 @@
         };
       }
 
-      // AI Answer Logic
+      // AI Answer Logic (human-like timing scaled by question length & difficulty, silent)
       if (isAIActive()) {
         const prof = AI_PROFILES[state.aiDiff];
-        const thinkTime = prof.thinkMin + Math.random() * (prof.thinkMax - prof.thinkMin);
+        const diffTimeAdd = state.qDiff === 'hard' ? 1400 : (state.qDiff === 'medium' ? 600 : 0);
+        const readTimeAdd = Math.min(2000, Math.floor((question.q.length || 30) * 22));
+        const thinkTime = Math.min(
+          (seconds - 2) * 1000,
+          prof.thinkMin + Math.random() * (prof.thinkMax - prof.thinkMin) + diffTimeAdd + readTimeAdd
+        );
+        const diffAccMod = state.qDiff === 'hard' ? -0.08 : (state.qDiff === 'easy' ? 0.05 : 0);
         addTimeout(() => {
           const accBonus = eliminateTwo ? 0.15 : 0;
-          const willBeCorrect = Math.random() < Math.min(0.95, prof.acc + accBonus);
+          const finalAcc = Math.max(0.25, Math.min(0.92, prof.acc + diffAccMod + accBonus));
+          const willBeCorrect = Math.random() < finalAcc;
           let pick = question.a;
           if (!willBeCorrect) {
             const availWrong = [0, 1, 2, 3].filter(i => i !== question.a && !eliminatedSet.has(i));
@@ -3404,7 +3418,7 @@
           <!-- Developer Info Card -->
           <div class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/35">
             <div class="text-xs font-extrabold text-amber-300 mb-1">👨‍💻 عن مطور اللعبة</div>
-            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.2)</span></div>
+            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.3)</span></div>
             <div class="flex flex-wrap gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold">واتساب: 01067226317</a>
               <a href="https://www.facebook.com/profile.php?id=100026708318533" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/40 text-blue-200 text-xs font-bold">فيسبوك: <span dir="ltr">Hesham Salem</span></a>
