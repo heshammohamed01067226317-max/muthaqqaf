@@ -314,10 +314,23 @@
     'use strict';
 
     /* ============================================================
-       0. CLOUD-RELAY ONLINE MULTIPLAYER (MQTT over WSS — 4G/Wi-Fi Proof)
-       Works across all mobile carriers & survives switching to WhatsApp!
+       0. CLOUD-RELAY ONLINE MULTIPLAYER (MQTT over WSS — Bulletproof)
+       - Converts Arabic numerals (٠-٩) to (0-9) automatically
+       - Guarantees Host & Guest ALWAYS land on the exact same broker
+       - Buffers early sync packets so no screen is ever missed
     ============================================================ */
+    function toWesternDigits(str) {
+      return String(str || '')
+        .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+        .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0))
+        .replace(/[^0-9]/g, '');
+    }
+
     const OnlineManager = {
+      BROKERS: [
+        'wss://broker.emqx.io:8084/mqtt',
+        'wss://broker.hivemq.com:8884/mqtt'
+      ],
       client: null,
       roomCode: '',
       role: null,        // 'host' | 'guest'
@@ -325,6 +338,7 @@
       lastSeq: -1,
       connected: false,
       onMessageCb: null,
+      pendingSyncMsg: null,
       topicBase: '',
 
       isActive() {
@@ -339,7 +353,6 @@
         try {
           if (this.client) {
             if (this.role === 'host' && this.topicBase) {
-              // Clear retained room state cleanly
               this.client.publish(this.topicBase + '/host', '', { retain: true });
               this.client.publish(this.topicBase + '/guest', '', { retain: true });
             }
@@ -353,98 +366,74 @@
         this.myIdx = 0;
         this.lastSeq = -1;
         this.onMessageCb = null;
+        this.pendingSyncMsg = null;
         this.topicBase = '';
       },
-      _connectBroker(onReady, onFail) {
+      _connectSingle(brokerIdx, onReady, onFail) {
         if (typeof mqtt === 'undefined') {
           if (onFail) onFail('تعذر تحميل مكتبة الاتصال، تأكد من اتصالك بالإنترنت.');
           return;
         }
-        const brokers = [
-          'wss://broker.emqx.io:8084/mqtt',
-          'wss://broker.hivemq.com:8884/mqtt'
-        ];
-        let idx = 0;
+        const url = this.BROKERS[brokerIdx] || this.BROKERS[0];
+        const cid = 'mq_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
         let done = false;
+        let c;
+        try {
+          c = mqtt.connect(url, {
+            clientId: cid,
+            clean: true,
+            connectTimeout: 9000,
+            reconnectPeriod: 1500,
+            keepalive: 30
+          });
+        } catch (e) {
+          if (onFail) onFail('تعذر الاتصال بخادم الغرف.');
+          return;
+        }
 
-        const tryNext = () => {
-          if (idx >= brokers.length) {
-            if (!done) {
-              done = true;
-              if (onFail) onFail('تعذر الاتصال بخادم الغرف حالياً، تأكد من الإنترنت وحاول مرة أخرى.');
-            }
-            return;
+        const timer = setTimeout(() => {
+          if (!done) {
+            done = true;
+            try { c.end(true); } catch (e) {}
+            if (onFail) onFail('انتهى وقت الاتصال بالخادم.');
           }
-          const url = brokers[idx++];
-          const cid = 'mq_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
-          let c;
-          try {
-            c = mqtt.connect(url, {
-              clientId: cid,
-              clean: true,
-              connectTimeout: 6500,
-              reconnectPeriod: 1500,
-              keepalive: 30
-            });
-          } catch (e) {
-            tryNext();
-            return;
-          }
+        }, 9500);
 
-          const timer = setTimeout(() => {
-            if (!done) {
-              try { c.end(true); } catch (e) {}
-              tryNext();
-            }
-          }, 7000);
-
-          c.on('connect', () => {
-            if (done) return;
+        c.on('connect', () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          this.client = c;
+          this.connected = true;
+          if (onReady) onReady(c, brokerIdx);
+        });
+        c.on('reconnect', () => { this.connected = true; });
+        c.on('offline', () => { this.connected = false; });
+        c.on('error', () => {
+          if (!done) {
             done = true;
             clearTimeout(timer);
-            this.client = c;
-            this.connected = true;
-            if (onReady) onReady(c);
-          });
-
-          c.on('reconnect', () => { this.connected = true; });
-          c.on('offline', () => { this.connected = false; });
-          c.on('error', () => {
-            if (!done) {
-              clearTimeout(timer);
-              try { c.end(true); } catch (e) {}
-              tryNext();
-            }
-          });
-        };
-        tryNext();
+            try { c.end(true); } catch (e) {}
+            if (onFail) onFail('تعذر الاتصال بخادم الغرف حالياً.');
+          }
+        });
       },
       createRoom(hostName, qDiff, onGuestJoined, onError) {
         this.reset();
-        const code = String(Math.floor(1000 + Math.random() * 9000));
-        this.roomCode = code;
-        this.role = 'host';
-        this.myIdx = 0;
-        this.lastSeq = 0;
-        this.topicBase = 'muthaqqaf_eg_v2/r/' + code;
         let joined = false;
 
-        this._connectBroker((c) => {
-          // Clear any old guest message, then subscribe to guest channel
-          c.publish(this.topicBase + '/guest', '', { retain: true });
-          c.subscribe(this.topicBase + '/guest', { qos: 1 });
-          // Publish retained waiting room announcement so Guest finds it even if Host switches to WhatsApp!
-          const initPayload = JSON.stringify({
-            type: 'room_open',
-            status: 'waiting',
-            hostName,
-            qDiff,
-            createdAt: Date.now()
-          });
-          c.publish(this.topicBase + '/host', initPayload, { qos: 1, retain: true });
+        const openOnBroker = (bIdx) => {
+          // Broker 0 -> first digit 1..4, Broker 1 -> first digit 5..9 (so Guest ALWAYS connects to exact same broker!)
+          const firstDigit = bIdx === 0 ? Math.floor(1 + Math.random() * 4) : Math.floor(5 + Math.random() * 5);
+          const rest = String(Math.floor(Math.random() * 1000)).padStart(3, '0');
+          const code = String(firstDigit) + rest;
+          this.roomCode = code;
+          this.role = 'host';
+          this.myIdx = 0;
+          this.lastSeq = 0;
+          this.topicBase = 'muthaqqaf_eg_v3/r/' + code;
 
-          if (this._onOpenCb) this._onOpenCb(code);
-
+          const c = this.client;
           c.on('message', (topic, message) => {
             if (topic !== this.topicBase + '/guest') return;
             const raw = message.toString();
@@ -453,35 +442,58 @@
             try { msg = JSON.parse(raw); } catch (e) { return; }
             if (msg.type === 'hello' && !joined) {
               joined = true;
-              // Clear retained hello after reading
               c.publish(this.topicBase + '/guest', '', { retain: true });
               if (onGuestJoined) onGuestJoined(msg.name || 'المتسابق الثاني');
             } else if (msg.type === 'action' && this.onMessageCb) {
               this.onMessageCb({ action: msg.action });
             }
           });
-        }, onError);
+
+          c.publish(this.topicBase + '/guest', '', { retain: true });
+          c.subscribe(this.topicBase + '/guest', { qos: 1 });
+          const initPayload = JSON.stringify({
+            type: 'room_open',
+            status: 'waiting',
+            hostName,
+            qDiff,
+            createdAt: Date.now()
+          });
+          c.publish(this.topicBase + '/host', initPayload, { qos: 1, retain: true });
+          if (this._onOpenCb) this._onOpenCb(code);
+        };
+
+        // Try Broker 0 first, fallback to Broker 1 cleanly
+        this._connectSingle(0, () => openOnBroker(0), () => {
+          this._connectSingle(1, () => openOnBroker(1), () => {
+            if (onError) onError('تعذر الاتصال بخادم الغرف حالياً، تأكد من الإنترنت وحاول مرة أخرى.');
+          });
+        });
       },
       joinRoom(code, guestName, onConnected, onError) {
         this.reset();
-        const cleanCode = String(code || '').trim();
+        const cleanCode = toWesternDigits(code);
+        if (cleanCode.length !== 4) {
+          if (onError) onError('أدخل كود الغرفة المكون من 4 أرقام.');
+          return;
+        }
+        const firstDigit = Number(cleanCode[0]);
+        const targetBroker = firstDigit >= 5 ? 1 : 0;
+
         this.roomCode = cleanCode;
         this.role = 'guest';
         this.myIdx = 1;
         this.lastSeq = -1;
-        this.topicBase = 'muthaqqaf_eg_v2/r/' + cleanCode;
+        this.topicBase = 'muthaqqaf_eg_v3/r/' + cleanCode;
         let settled = false;
 
-        this._connectBroker((c) => {
+        this._connectSingle(targetBroker, (c) => {
           const failTimer = setTimeout(() => {
             if (!settled) {
               settled = true;
               this.reset();
-              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف أنشأ الغرفة وأن الكود صحيح.');
+              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن.');
             }
-          }, 8000);
-
-          c.subscribe(this.topicBase + '/host', { qos: 1 });
+          }, 9000);
 
           c.on('message', (topic, message) => {
             if (topic !== this.topicBase + '/host') return;
@@ -491,22 +503,24 @@
             try { msg = JSON.parse(raw); } catch (e) { return; }
 
             if (!settled && (msg.type === 'room_open' || msg.type === 'sync')) {
-              // Reject stale rooms older than 2 hours
               if (msg.createdAt && (Date.now() - msg.createdAt) > 7200000) return;
               settled = true;
               clearTimeout(failTimer);
-              // Send retained hello so even if Host was in WhatsApp, Host receives it on return!
               c.publish(this.topicBase + '/guest', JSON.stringify({ type: 'hello', name: guestName }), { qos: 1, retain: true });
               if (onConnected) onConnected();
             }
-            if (msg.type === 'sync' && this.onMessageCb) {
-              this.onMessageCb(msg);
+            if (msg.type === 'sync') {
+              if (this.onMessageCb) this.onMessageCb(msg);
+              else this.pendingSyncMsg = msg;
             }
           });
+
+          c.subscribe(this.topicBase + '/host', { qos: 1 });
         }, onError);
       },
       pushState(viewObj) {
         if (!this.isActive() || this.role !== 'host') return;
+        clearRemoteHandlers();
         this.lastSeq++;
         try {
           const payload = JSON.stringify({
@@ -532,6 +546,11 @@
       },
       startPolling(cb) {
         this.onMessageCb = cb;
+        if (this.pendingSyncMsg && cb) {
+          const m = this.pendingSyncMsg;
+          this.pendingSyncMsg = null;
+          cb(m);
+        }
       }
     };
 
@@ -1555,7 +1574,7 @@
             <div class="p-4 rounded-2xl bg-slate-900/80 border border-sky-400/35 flex flex-col justify-between">
               <div>
                 <div class="text-base font-black text-sky-300 mb-1">🔑 الانضمام لغرفة</div>
-                <input id="inputJoinCode" type="tel" maxlength="4" placeholder="كود الغرفة (4 أرقام)" class="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-600 focus:border-sky-400 focus:outline-none text-center text-lg font-black tracking-widest text-white mb-2.5" />
+                <input id="inputJoinCode" type="tel" inputmode="numeric" dir="ltr" maxlength="4" placeholder="1234" class="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-600 focus:border-sky-400 focus:outline-none text-center text-lg font-black tracking-widest text-white mb-2.5" />
               </div>
               <button id="btnJoinRoom" type="button" class="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-sm transition">انضمام للمباراة</button>
             </div>
@@ -1592,8 +1611,15 @@
         );
       });
 
+      $('inputJoinCode').addEventListener('input', (e) => {
+        e.target.value = toWesternDigits(e.target.value).slice(0, 4);
+      });
+      $('inputJoinCode').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') $('btnJoinRoom').click();
+      });
+
       $('btnJoinRoom').addEventListener('click', () => {
-        const code = $('inputJoinCode').value.trim();
+        const code = toWesternDigits($('inputJoinCode').value);
         if (code.length !== 4) {
           showToast('⚠️ أدخل كود الغرفة المكون من 4 أرقام');
           return;
@@ -1666,7 +1692,17 @@
       });
     }
 
+    function clearRemoteHandlers() {
+      window._onRemoteAnswer = null;
+      window._onRemoteJoker = null;
+      window._onRemoteLaunch = null;
+      window._onRemoteSpin = null;
+      window._onRemoteWheelChoice = null;
+      window._onRemotePressureDone = null;
+    }
+
     function handleGuestRemoteAction(act) {
+      if (!act || !act.type) return;
       if (act.type === 'answer' && window._onRemoteAnswer) {
         window._onRemoteAnswer(act.playerIdx, act.payload.optIdx);
       } else if (act.type === 'joker' && window._onRemoteJoker) {
@@ -2508,9 +2544,12 @@
       }, 1000);
 
       if (OnlineManager.isActive() && OnlineManager.role === 'host') {
+        const syncedBadge = penaltyMode
+          ? `${badge} (${state.penaltyScores[0]} - ${state.penaltyScores[1]})`
+          : badge;
         OnlineManager.pushState({
           type: 'question', roundIdx: state.roundIdx, activePlayer: state.activePlayer,
-          badge, question, seconds, jokerActive: state.jokerActiveThisTurn
+          badge: syncedBadge, question, seconds, jokerActive: state.jokerActiveThisTurn
         });
         window._onRemoteAnswer = (pIdx, optIdx) => {
           if (pIdx === state.activePlayer) resolve(optIdx);
