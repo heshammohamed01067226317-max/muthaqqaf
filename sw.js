@@ -1,4 +1,4 @@
-const CACHE_NAME = 'muthaqqaf-v6';
+const CACHE_NAME = 'muthaqqaf-v7';
 const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -17,7 +17,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   if (!e.request.url.startsWith(self.location.origin)) return;
   e.respondWith(
-    fetch(e.request).then((res) => {
+    fetch(e.request, { cache: 'no-store' }).then((res) => {
       const copy = res.clone();
       caches.open(CACHE_NAME).then((c) => c.put(e.request, copy)).catch(() => {});
       return res;

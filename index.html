@@ -340,6 +340,7 @@
       onMessageCb: null,
       pendingSyncMsg: null,
       topicBase: '',
+      waitBeatId: null,
 
       isActive() {
         return state.mode === 'online' && !!this.roomCode && !!this.client && this.connected;
@@ -350,6 +351,7 @@
       },
       stopPolling() {},
       reset() {
+        if (this.waitBeatId) { clearInterval(this.waitBeatId); this.waitBeatId = null; }
         try {
           if (this.client) {
             if (this.role === 'host' && this.topicBase) {
@@ -431,7 +433,7 @@
           this.role = 'host';
           this.myIdx = 0;
           this.lastSeq = 0;
-          this.topicBase = 'muthaqqaf_eg_v3/r/' + code;
+          this.topicBase = 'muthaqqaf_eg_v2/r/' + code;
 
           const c = this.client;
           c.on('message', (topic, message) => {
@@ -442,6 +444,7 @@
             try { msg = JSON.parse(raw); } catch (e) { return; }
             if (msg.type === 'hello' && !joined) {
               joined = true;
+              if (this.waitBeatId) { clearInterval(this.waitBeatId); this.waitBeatId = null; }
               c.publish(this.topicBase + '/guest', '', { retain: true });
               if (onGuestJoined) onGuestJoined(msg.name || 'المتسابق الثاني');
             } else if (msg.type === 'action' && this.onMessageCb) {
@@ -451,14 +454,19 @@
 
           c.publish(this.topicBase + '/guest', '', { retain: true });
           c.subscribe(this.topicBase + '/guest', { qos: 1 });
-          const initPayload = JSON.stringify({
-            type: 'room_open',
-            status: 'waiting',
-            hostName,
-            qDiff,
-            createdAt: Date.now()
-          });
-          c.publish(this.topicBase + '/host', initPayload, { qos: 1, retain: true });
+          const sendRoomBeat = () => {
+            if (joined || !this.client) return;
+            const initPayload = JSON.stringify({
+              type: 'room_open',
+              status: 'waiting',
+              hostName,
+              qDiff,
+              createdAt: Date.now()
+            });
+            try { c.publish(this.topicBase + '/host', initPayload, { qos: 1, retain: true }); } catch (e) {}
+          };
+          sendRoomBeat();
+          this.waitBeatId = setInterval(sendRoomBeat, 1500);
           if (this._onOpenCb) this._onOpenCb(code);
         };
 
@@ -483,7 +491,7 @@
         this.role = 'guest';
         this.myIdx = 1;
         this.lastSeq = -1;
-        this.topicBase = 'muthaqqaf_eg_v3/r/' + cleanCode;
+        this.topicBase = 'muthaqqaf_eg_v2/r/' + cleanCode;
         let settled = false;
 
         this._connectSingle(targetBroker, (c) => {
@@ -491,9 +499,9 @@
             if (!settled) {
               settled = true;
               this.reset();
-              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن.');
+              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.2.');
             }
-          }, 9000);
+          }, 11000);
 
           c.on('message', (topic, message) => {
             if (topic !== this.topicBase + '/host') return;
@@ -506,6 +514,7 @@
               if (msg.createdAt && (Date.now() - msg.createdAt) > 7200000) return;
               settled = true;
               clearTimeout(failTimer);
+              if (this.waitBeatId) { clearInterval(this.waitBeatId); this.waitBeatId = null; }
               c.publish(this.topicBase + '/guest', JSON.stringify({ type: 'hello', name: guestName }), { qos: 1, retain: true });
               if (onConnected) onConnected();
             }
@@ -516,6 +525,13 @@
           });
 
           c.subscribe(this.topicBase + '/host', { qos: 1 });
+          // Also ping hello every 1.5s while connecting so Host immediately responds even if broker ignores retain!
+          const sendHello = () => {
+            if (settled || !this.client) return;
+            try { c.publish(this.topicBase + '/guest', JSON.stringify({ type: 'hello', name: guestName }), { qos: 1 }); } catch (e) {}
+          };
+          sendHello();
+          this.waitBeatId = setInterval(sendHello, 1500);
         }, onError);
       },
       pushState(viewObj) {
@@ -1455,7 +1471,7 @@
             <div class="flex items-center gap-1.5">
               <span class="text-slate-400">تطوير وإعداد:</span>
               <span class="font-black text-amber-300">هشام سالم</span>
-              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.0</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.2</span>
             </div>
             <div class="flex items-center gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 font-bold transition">
@@ -3388,7 +3404,7 @@
           <!-- Developer Info Card -->
           <div class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/35">
             <div class="text-xs font-extrabold text-amber-300 mb-1">👨‍💻 عن مطور اللعبة</div>
-            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.0)</span></div>
+            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.2)</span></div>
             <div class="flex flex-wrap gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold">واتساب: 01067226317</a>
               <a href="https://www.facebook.com/profile.php?id=100026708318533" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/40 text-blue-200 text-xs font-bold">فيسبوك: <span dir="ltr">Hesham Salem</span></a>
