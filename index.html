@@ -276,10 +276,12 @@
       <div id="emoteGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-1.5"></div>
     </div>
 
-    <!-- Floating Emote Bubble -->
-    <div id="emoteBubble" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 hidden px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 shadow-2xl border-2 border-white/60 text-center max-w-[90vw]">
-      <div id="emoteBubbleSender" class="text-[11px] font-extrabold opacity-80"></div>
-      <div id="emoteBubbleText" class="text-base sm:text-lg font-black mt-0.5"></div>
+    <!-- Floating Emote Bubble (Compact Bottom Pill — never covers Question/Answers!) -->
+    <div id="emoteBubble" class="fixed bottom-3 left-1/2 -translate-x-1/2 z-50 hidden px-4 py-2 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 shadow-2xl border-2 border-white/70 text-center max-w-[92vw] pointer-events-none">
+      <div class="flex items-center justify-center gap-2 whitespace-nowrap">
+        <span id="emoteBubbleSender" class="text-[11px] font-extrabold bg-slate-950/15 px-2 py-0.5 rounded-full"></span>
+        <span id="emoteBubbleText" class="text-xs sm:text-sm font-black"></span>
+      </div>
     </div>
 
     <!-- Dynamic Main Stage -->
@@ -364,6 +366,8 @@
       onMessageCb: null,
       pendingSyncMsg: null,
       topicBase: '',
+      subTopic: '',
+      lastSyncPayload: null,
       waitBeatId: null,
       presenceSendId: null,
       presenceWatchId: null,
@@ -451,6 +455,8 @@
         this.onMessageCb = null;
         this.pendingSyncMsg = null;
         this.topicBase = '';
+        this.subTopic = '';
+        this.lastSyncPayload = null;
       },
       _connectSingle(brokerIdx, onReady, onFail) {
         if (typeof mqtt === 'undefined') {
@@ -483,11 +489,20 @@
         }, 9500);
 
         c.on('connect', () => {
-          if (done) return;
+          this.connected = true;
+          if (done) {
+            // CRITICAL FIX: On mobile network reconnect (clean: true), re-subscribe immediately so messages never freeze!
+            if (this.subTopic) {
+              try { c.subscribe(this.subTopic, { qos: 1 }); } catch (e) {}
+            }
+            if (this.role === 'host' && this.lastSyncPayload && this.topicBase) {
+              try { c.publish(this.topicBase + '/host', this.lastSyncPayload, { qos: 1, retain: true }); } catch (e) {}
+            }
+            return;
+          }
           done = true;
           clearTimeout(timer);
           this.client = c;
-          this.connected = true;
           if (onReady) onReady(c, brokerIdx);
         });
         c.on('reconnect', () => { this.connected = true; });
@@ -541,7 +556,8 @@
           });
 
           c.publish(this.topicBase + '/guest', '', { retain: true });
-          c.subscribe(this.topicBase + '/guest', { qos: 1 });
+          this.subTopic = this.topicBase + '/guest';
+          c.subscribe(this.subTopic, { qos: 1 });
           const sendRoomBeat = () => {
             if (joined || !this.client) return;
             const initPayload = JSON.stringify({
@@ -587,7 +603,7 @@
             if (!settled) {
               settled = true;
               this.reset();
-              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.6.');
+              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.8.');
             }
           }, 11000);
 
@@ -601,6 +617,10 @@
             if (msg.type === 'hb') return;
             if (msg.type === 'emote') {
               showEmoteBubble(msg.sender, msg.emoji, msg.text);
+              return;
+            }
+            if (msg.type === 'answer_reveal') {
+              applyGuestAnswerReveal(msg);
               return;
             }
 
@@ -619,7 +639,8 @@
             }
           });
 
-          c.subscribe(this.topicBase + '/host', { qos: 1 });
+          this.subTopic = this.topicBase + '/host';
+          c.subscribe(this.subTopic, { qos: 1 });
           // Also ping hello every 1.5s while connecting so Host immediately responds even if broker ignores retain!
           const sendHello = () => {
             if (settled || !this.client) return;
@@ -640,7 +661,22 @@
             players: state.players,
             view: viewObj
           });
+          this.lastSyncPayload = payload;
           this.client.publish(this.topicBase + '/host', payload, { qos: 1, retain: true });
+        } catch (e) {}
+      },
+      sendAnswerReveal(chosenIdx, correctIdx, isCorrect, feedbackText) {
+        if (!this.isActive() || this.role !== 'host') return;
+        try {
+          const payload = JSON.stringify({
+            type: 'answer_reveal',
+            chosenIdx,
+            correctIdx,
+            isCorrect,
+            feedbackText,
+            players: state.players
+          });
+          this.client.publish(this.topicBase + '/host', payload, { qos: 1 });
         } catch (e) {}
       },
       sendAction(type, payload = {}) {
@@ -1383,7 +1419,7 @@
     // Load external questions.json automatically when hosted (merges seamlessly without duplicates!)
     (function loadExternalQuestionsFile() {
       if (location.protocol === 'http:' || location.protocol === 'https:') {
-        fetch('./questions.json?v=1.6')
+        fetch('./questions.json?v=1.8')
           .then(r => r.ok ? r.json() : null)
           .then(list => {
             if (!Array.isArray(list)) return;
@@ -1696,7 +1732,7 @@
             <div class="flex items-center gap-1.5">
               <span class="text-slate-400">تطوير وإعداد:</span>
               <span class="font-black text-amber-300">هشام سالم</span>
-              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.6</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.8</span>
             </div>
             <div class="flex items-center gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 font-bold transition">
@@ -1979,6 +2015,35 @@
       });
     }
 
+    function applyGuestAnswerReveal(msg) {
+      clearAllTimers();
+      if (msg.players) {
+        state.players = msg.players;
+        updateHeader();
+      }
+      const wrap = $('guestOpts');
+      if (wrap) {
+        const btns = wrap.querySelectorAll('button');
+        btns.forEach(b => b.disabled = true);
+        if (msg.isCorrect) {
+          if (msg.chosenIdx >= 0 && btns[msg.chosenIdx]) btns[msg.chosenIdx].classList.add('correct');
+          SoundEngine.playCorrect();
+        } else {
+          if (msg.chosenIdx >= 0 && btns[msg.chosenIdx]) btns[msg.chosenIdx].classList.add('wrong');
+          if (msg.correctIdx >= 0 && btns[msg.correctIdx]) btns[msg.correctIdx].classList.add('correct');
+          SoundEngine.playWrong();
+        }
+      }
+      const fb = $('guestFeedback');
+      if (fb) {
+        fb.className = msg.isCorrect
+          ? 'mt-3.5 p-3 rounded-xl text-center text-xs sm:text-sm font-extrabold bg-emerald-500/20 border border-emerald-400 text-emerald-200'
+          : 'mt-3.5 p-3 rounded-xl text-center text-xs sm:text-sm font-extrabold bg-rose-500/20 border border-rose-400 text-rose-200';
+        fb.textContent = msg.feedbackText || (msg.isCorrect ? '✅ إجابة صحيحة!' : '❌ إجابة خاطئة!');
+        fb.classList.remove('hidden');
+      }
+    }
+
     function renderGuestSyncedView(v) {
       clearAllTimers();
       state.roundIdx = v.roundIdx ?? state.roundIdx;
@@ -2019,10 +2084,41 @@
               </div>
               <div id="guestTimer" class="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-slate-950/90 border-2 border-amber-400 flex items-center justify-center text-lg sm:text-xl font-black text-white shrink-0">${timeLeft}</div>
             </div>
+            ${v.penaltyMode ? (() => {
+              const pHist = v.penaltyHistory || [[], []];
+              const pSc = v.penaltyScores || [0, 0];
+              const gDots = (idx) => {
+                const arr = pHist[idx] || [];
+                const tot = Math.max(5, arr.length + (v.suddenDeath ? 1 : 0));
+                let out = '';
+                for (let k = 0; k < tot; k++) {
+                  if (arr[k] === 'hit') out += '<span class="w-3.5 h-3.5 rounded-full bg-emerald-400 inline-block shadow"></span>';
+                  else if (arr[k] === 'miss') out += '<span class="w-3.5 h-3.5 rounded-full bg-rose-500 inline-block shadow"></span>';
+                  else out += '<span class="w-3.5 h-3.5 rounded-full bg-slate-700 border border-slate-500 inline-block"></span>';
+                }
+                return out;
+              };
+              return `
+                <div class="mb-3.5 p-2.5 rounded-2xl bg-slate-900/75 border border-amber-400/30 flex items-center justify-between gap-2 text-xs">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="text-sky-300 font-bold truncate max-w-[70px]">${state.players[0].name}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200 font-black">${pSc[0]}</span>
+                    <div class="flex items-center gap-1">${gDots(0)}</div>
+                  </div>
+                  <span class="text-amber-400 font-black shrink-0">${v.suddenDeath ? '⚡ ذهبي' : 'VS'}</span>
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <div class="flex items-center gap-1">${gDots(1)}</div>
+                    <span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-200 font-black">${pSc[1]}</span>
+                    <span class="text-rose-300 font-bold truncate max-w-[70px]">${state.players[1].name}</span>
+                  </div>
+                </div>
+              `;
+            })() : ''}
             <div class="rounded-2xl bg-gradient-to-b from-slate-900/95 to-indigo-950/90 border border-amber-400/40 px-4 py-5 sm:px-7 sm:py-7 min-h-[115px] sm:min-h-[140px] flex items-center justify-center text-center shadow-xl mb-4">
               <p class="text-lg sm:text-2xl font-black text-white leading-relaxed">${q.q}</p>
             </div>
             <div id="guestOpts" class="grid grid-cols-2 gap-2.5 sm:gap-3"></div>
+            <div id="guestFeedback" class="hidden mt-3.5 p-3 rounded-xl text-center text-xs sm:text-sm font-extrabold"></div>
           </section>
         `;
 
@@ -2757,6 +2853,9 @@
 
         fbEl.classList.remove('hidden');
         updateHeader();
+        if (OnlineManager.isActive() && OnlineManager.role === 'host') {
+          OnlineManager.sendAnswerReveal(chosenIdx, question.a, isCorrect, fbEl.textContent);
+        }
         addTimeout(() => {
           state.jokerActiveThisTurn = false;
           if (onComplete) onComplete(isCorrect);
@@ -2797,7 +2896,11 @@
           : badge;
         OnlineManager.pushState({
           type: 'question', roundIdx: state.roundIdx, activePlayer: state.activePlayer,
-          badge: syncedBadge, question, seconds, jokerActive: state.jokerActiveThisTurn
+          badge: syncedBadge, question, seconds, jokerActive: state.jokerActiveThisTurn,
+          penaltyMode: !!penaltyMode,
+          penaltyScores: [...state.penaltyScores],
+          penaltyHistory: [ [...state.penaltyHistory[0]], [...state.penaltyHistory[1]] ],
+          suddenDeath: !!state.suddenDeath
         });
         window._onRemoteAnswer = (pIdx, optIdx) => {
           if (pIdx === state.activePlayer) resolve(optIdx);
@@ -3643,7 +3746,7 @@
           <!-- Developer Info Card -->
           <div class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/35">
             <div class="text-xs font-extrabold text-amber-300 mb-1">👨‍💻 عن مطور اللعبة</div>
-            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.6)</span></div>
+            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.8)</span></div>
             <div class="flex flex-wrap gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold">واتساب: 01067226317</a>
               <a href="https://www.facebook.com/profile.php?id=100026708318533" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/40 text-blue-200 text-xs font-bold">فيسبوك: <span dir="ltr">Hesham Salem</span></a>
