@@ -223,6 +223,9 @@
           <span id="headerRoundStep" class="text-[11px] text-slate-400 shrink-0">1/7</span>
         </div>
         <div class="flex items-center gap-1 shrink-0">
+          <button id="btnVoiceHeader" type="button" title="رسالة صوتية سريعة (حتى 5 ثوانٍ)" class="hidden w-7 h-7 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 flex items-center justify-center text-xs transition">
+            🎙️
+          </button>
           <button id="btnEmoteHeader" type="button" title="تعليقات وإيموشنز" class="hidden w-7 h-7 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 flex items-center justify-center text-xs transition">
             💬
           </button>
@@ -434,6 +437,14 @@
         } catch (e) {}
         showEmoteBubble(myName, emoji, text);
       },
+      sendVoice(dataUrl) {
+        if (!this.isActive() || !dataUrl) return;
+        const myName = state.players[this.myIdx]?.name || 'المتسابق';
+        const sendTopic = this.topicBase + (this.role === 'host' ? '/host' : '/guest');
+        try {
+          this.client.publish(sendTopic, JSON.stringify({ type: 'voice', sender: myName, data: dataUrl }), { qos: 0 });
+        } catch (e) {}
+      },
       reset() {
         this.stopPresence();
         if (this.waitBeatId) { clearInterval(this.waitBeatId); this.waitBeatId = null; }
@@ -544,6 +555,10 @@
               showEmoteBubble(msg.sender, msg.emoji, msg.text);
               return;
             }
+            if (msg.type === 'voice') {
+              playIncomingVoice(msg.sender, msg.data);
+              return;
+            }
             if (msg.type === 'hello' && !joined) {
               joined = true;
               if (this.waitBeatId) { clearInterval(this.waitBeatId); this.waitBeatId = null; }
@@ -603,7 +618,7 @@
             if (!settled) {
               settled = true;
               this.reset();
-              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.8.');
+              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.9.');
             }
           }, 11000);
 
@@ -617,6 +632,10 @@
             if (msg.type === 'hb') return;
             if (msg.type === 'emote') {
               showEmoteBubble(msg.sender, msg.emoji, msg.text);
+              return;
+            }
+            if (msg.type === 'voice') {
+              playIncomingVoice(msg.sender, msg.data);
               return;
             }
             if (msg.type === 'answer_reveal') {
@@ -1419,7 +1438,7 @@
     // Load external questions.json automatically when hosted (merges seamlessly without duplicates!)
     (function loadExternalQuestionsFile() {
       if (location.protocol === 'http:' || location.protocol === 'https:') {
-        fetch('./questions.json?v=1.8')
+        fetch('./questions.json?v=1.9')
           .then(r => r.ok ? r.json() : null)
           .then(list => {
             if (!Array.isArray(list)) return;
@@ -1553,6 +1572,7 @@
       $('p1TurnTag').classList.toggle('hidden', !p1Active);
       $('p2TurnTag').classList.toggle('hidden', p1Active);
       if ($('btnEmoteHeader')) $('btnEmoteHeader').classList.toggle('hidden', state.mode !== 'online');
+      if ($('btnVoiceHeader')) $('btnVoiceHeader').classList.toggle('hidden', state.mode !== 'online');
     }
 
     /* ============================================================
@@ -1732,7 +1752,7 @@
             <div class="flex items-center gap-1.5">
               <span class="text-slate-400">تطوير وإعداد:</span>
               <span class="font-black text-amber-300">هشام سالم</span>
-              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.8</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.9</span>
             </div>
             <div class="flex items-center gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 font-bold transition">
@@ -3746,7 +3766,7 @@
           <!-- Developer Info Card -->
           <div class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/35">
             <div class="text-xs font-extrabold text-amber-300 mb-1">👨‍💻 عن مطور اللعبة</div>
-            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.8)</span></div>
+            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.9)</span></div>
             <div class="flex flex-wrap gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold">واتساب: 01067226317</a>
               <a href="https://www.facebook.com/profile.php?id=100026708318533" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/40 text-blue-200 text-xs font-bold">فيسبوك: <span dir="ltr">Hesham Salem</span></a>
@@ -3819,6 +3839,124 @@
         grid.appendChild(b);
       });
     })();
+
+        const VoiceNotes = {
+      recorder: null,
+      stream: null,
+      chunks: [],
+      recording: false,
+      autoStopId: null,
+      lastSentAt: 0,
+
+      _setBtnUI(isRec) {
+        const b = $('btnVoiceHeader');
+        if (!b) return;
+        if (isRec) {
+          b.textContent = '⏹️';
+          b.className = 'w-7 h-7 rounded-lg bg-rose-600 border-2 border-rose-300 flex items-center justify-center text-xs animate-pulse transition';
+        } else {
+          b.textContent = '🎙️';
+          b.className = 'w-7 h-7 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 flex items-center justify-center text-xs transition';
+        }
+      },
+      _cleanupStream() {
+        if (this.autoStopId) { clearTimeout(this.autoStopId); this.autoStopId = null; }
+        if (this.stream) {
+          try { this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+          this.stream = null;
+        }
+        this.recording = false;
+        this._setBtnUI(false);
+      },
+      async toggle() {
+        if (!OnlineManager.isActive()) {
+          showToast('⚠️ الرسائل الصوتية متاحة أثناء اللعب أونلاين فقط');
+          return;
+        }
+        if (this.recording) {
+          try { if (this.recorder && this.recorder.state === 'recording') this.recorder.stop(); } catch (e) { this._cleanupStream(); }
+          return;
+        }
+        const now = Date.now();
+        if (now - this.lastSentAt < 3000) {
+          showToast('⏳ انتظر 3 ثوانٍ قبل إرسال رسالة صوتية أخرى');
+          return;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+          showToast('⚠️ متصفحك لا يدعم تسجيل الرسائل الصوتية');
+          return;
+        }
+        try {
+          this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (err) {
+          showToast('⚠️ يرجى السماح بصلاحية الميكروفون لإرسال تعليق صوتي');
+          return;
+        }
+
+        const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+        const chosenMime = mimeCandidates.find(m => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
+        const recOpts = chosenMime ? { mimeType: chosenMime, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 };
+
+        this.chunks = [];
+        try {
+          this.recorder = new MediaRecorder(this.stream, recOpts);
+        } catch (e) {
+          this.recorder = new MediaRecorder(this.stream);
+        }
+
+        this.recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) this.chunks.push(ev.data);
+        };
+
+        this.recorder.onstop = () => {
+          const blob = new Blob(this.chunks, { type: this.recorder.mimeType || 'audio/webm' });
+          this._cleanupStream();
+          if (blob.size < 400) return;
+          if (blob.size > 95000) {
+            showToast('⚠️ الرسالة الصوتية طويلة قليلاً، جرّب تعليقاً أقصر (5 ثوانٍ)');
+            return;
+          }
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            if (typeof reader.result === 'string') {
+              this.lastSentAt = Date.now();
+              OnlineManager.sendVoice(reader.result);
+              showToast('🎙️ تم إرسال تعليقك الصوتي!');
+            }
+          };
+          reader.readAsDataURL(blob);
+        };
+
+        this.recording = true;
+        this._setBtnUI(true);
+        this.recorder.start();
+        showToast('🎙️ جاري التسجيل (حتى 5 ثوانٍ)... اضغط ⏹️ للإرسال');
+
+        this.autoStopId = setTimeout(() => {
+          if (this.recording && this.recorder && this.recorder.state === 'recording') {
+            try { this.recorder.stop(); } catch (e) { this._cleanupStream(); }
+          }
+        }, 5000);
+      }
+    };
+
+    function playIncomingVoice(sender, dataUrl) {
+      if (!dataUrl) return;
+      if (SoundEngine.muted) {
+        showEmoteBubble(sender, '🔇', 'أرسل تعليقاً صوتياً (الصوت مكتوم)');
+        return;
+      }
+      showEmoteBubble(sender, '🎙️', 'يتحدث الآن...');
+      try {
+        const audio = new Audio(dataUrl);
+        audio.volume = Math.max(0.2, Math.min(1, AppSettings.volume));
+        audio.play().catch(() => {});
+      } catch (e) {}
+    }
+
+    $('btnVoiceHeader').addEventListener('click', () => {
+      VoiceNotes.toggle();
+    });
 
     $('btnEmoteHeader').addEventListener('click', () => {
       $('emotePopover').classList.toggle('hidden');
