@@ -223,12 +223,6 @@
           <span id="headerRoundStep" class="text-[11px] text-slate-400 shrink-0">1/7</span>
         </div>
         <div class="flex items-center gap-1 shrink-0">
-          <button id="btnVoiceHeader" type="button" title="رسالة صوتية سريعة (حتى 5 ثوانٍ)" class="hidden w-7 h-7 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 flex items-center justify-center text-xs transition">
-            🎙️
-          </button>
-          <button id="btnEmoteHeader" type="button" title="تعليقات وإيموشنز" class="hidden w-7 h-7 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 flex items-center justify-center text-xs transition">
-            💬
-          </button>
           <button id="btnSettingsHeader" type="button" title="الإعدادات" class="w-7 h-7 rounded-lg bg-slate-800/90 hover:bg-amber-500/20 border border-slate-600/50 hover:border-amber-400/60 flex items-center justify-center text-slate-200 hover:text-amber-300 transition">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
@@ -261,6 +255,18 @@
           </div>
           <span id="p2ScoreVal" class="text-base sm:text-lg font-black text-white shrink-0">0</span>
         </div>
+      </div>
+
+      <!-- Clear Online Voice & Quick-Chat Bar (visible ONLY in Online Mode) -->
+      <div id="onlineCommsBar" class="hidden mt-2 pt-2 border-t border-slate-700/60 grid grid-cols-2 gap-2">
+        <button id="btnVoiceHeader" type="button" class="py-1.5 px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-100 text-xs font-extrabold flex items-center justify-center gap-1.5 transition">
+          <span>🎙️</span>
+          <span id="voiceBtnLabel">تحدث صوتياً</span>
+        </button>
+        <button id="btnEmoteHeader" type="button" class="py-1.5 px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-100 text-xs font-extrabold flex items-center justify-center gap-1.5 transition">
+          <span>💬</span>
+          <span>تعليقات سريعة</span>
+        </button>
       </div>
     </header>
 
@@ -445,6 +451,14 @@
           this.client.publish(sendTopic, JSON.stringify({ type: 'voice', sender: myName, data: dataUrl }), { qos: 0 });
         } catch (e) {}
       },
+      sendVoiceState(busy) {
+        if (!this.isActive()) return;
+        const myName = state.players[this.myIdx]?.name || 'المتسابق';
+        const sendTopic = this.topicBase + (this.role === 'host' ? '/host' : '/guest');
+        try {
+          this.client.publish(sendTopic, JSON.stringify({ type: 'voice_state', busy: !!busy, sender: myName }), { qos: 0 });
+        } catch (e) {}
+      },
       reset() {
         this.stopPresence();
         if (this.waitBeatId) { clearInterval(this.waitBeatId); this.waitBeatId = null; }
@@ -556,7 +570,12 @@
               return;
             }
             if (msg.type === 'voice') {
-              playIncomingVoice(msg.sender, msg.data);
+              VoiceNotes.setPeerBusy(false);
+              enqueueIncomingVoice(msg.sender, msg.data);
+              return;
+            }
+            if (msg.type === 'voice_state') {
+              VoiceNotes.setPeerBusy(!!msg.busy, msg.sender);
               return;
             }
             if (msg.type === 'hello' && !joined) {
@@ -618,7 +637,7 @@
             if (!settled) {
               settled = true;
               this.reset();
-              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.9.');
+              if (onError) onError('لم يتم العثور على الغرفة رقم ' + cleanCode + ' — تأكد أن المضيف فتح الغرفة الآن وأن المتصفحين على إصدار v1.0.');
             }
           }, 11000);
 
@@ -635,11 +654,24 @@
               return;
             }
             if (msg.type === 'voice') {
-              playIncomingVoice(msg.sender, msg.data);
+              VoiceNotes.setPeerBusy(false);
+              enqueueIncomingVoice(msg.sender, msg.data);
+              return;
+            }
+            if (msg.type === 'voice_state') {
+              VoiceNotes.setPeerBusy(!!msg.busy, msg.sender);
               return;
             }
             if (msg.type === 'answer_reveal') {
               applyGuestAnswerReveal(msg);
+              return;
+            }
+            if (msg.type === 'wheel_spin') {
+              animateGuestWheelSpin(msg);
+              return;
+            }
+            if (msg.type === 'joker_fx') {
+              showJokerCardVisualOnly(msg.playerName);
               return;
             }
 
@@ -696,6 +728,22 @@
             players: state.players
           });
           this.client.publish(this.topicBase + '/host', payload, { qos: 1 });
+        } catch (e) {}
+      },
+      sendWheelSpin(startAngle, targetAngle, duration, landedLabel, landedSub) {
+        if (!this.isActive() || this.role !== 'host') return;
+        try {
+          this.client.publish(this.topicBase + '/host', JSON.stringify({
+            type: 'wheel_spin', startAngle, targetAngle, duration, landedLabel, landedSub
+          }), { qos: 1 });
+        } catch (e) {}
+      },
+      sendJokerFx(playerName) {
+        if (!this.isActive() || this.role !== 'host') return;
+        try {
+          this.client.publish(this.topicBase + '/host', JSON.stringify({
+            type: 'joker_fx', playerName
+          }), { qos: 1 });
         } catch (e) {}
       },
       sendAction(type, payload = {}) {
@@ -1438,7 +1486,7 @@
     // Load external questions.json automatically when hosted (merges seamlessly without duplicates!)
     (function loadExternalQuestionsFile() {
       if (location.protocol === 'http:' || location.protocol === 'https:') {
-        fetch('./questions.json?v=1.9')
+        fetch('./questions.json?v=1.0')
           .then(r => r.ok ? r.json() : null)
           .then(list => {
             if (!Array.isArray(list)) return;
@@ -1571,8 +1619,7 @@
 
       $('p1TurnTag').classList.toggle('hidden', !p1Active);
       $('p2TurnTag').classList.toggle('hidden', p1Active);
-      if ($('btnEmoteHeader')) $('btnEmoteHeader').classList.toggle('hidden', state.mode !== 'online');
-      if ($('btnVoiceHeader')) $('btnVoiceHeader').classList.toggle('hidden', state.mode !== 'online');
+      if ($('onlineCommsBar')) $('onlineCommsBar').classList.toggle('hidden', state.mode !== 'online');
     }
 
     /* ============================================================
@@ -1589,6 +1636,9 @@
       state.jokerActiveThisTurn = true;
       updateHeader();
 
+      if (OnlineManager.isActive() && OnlineManager.role === 'host' && state.activePlayer === 0) {
+        OnlineManager.sendJokerFx(player.name);
+      }
       $('jokerOverlayPlayer').textContent = player.name;
       const overlay = $('jokerOverlay');
       overlay.classList.remove('hidden');
@@ -1635,6 +1685,23 @@
       wheel: `<svg class="w-6 h-6 shrink-0" viewBox="0 0 36 36" fill="none"><circle cx="18" cy="19" r="14" stroke="#F59E0B" stroke-width="2.5" fill="#0F172A"/><path d="M18 19 L18 5 A14 14 0 0 1 30.1 12 Z" fill="#F59E0B"/><path d="M18 19 L30.1 12 A14 14 0 0 1 30.1 26 Z" fill="#E11D48"/><path d="M18 19 L30.1 26 A14 14 0 0 1 18 33 Z" fill="#0EA5E9"/><path d="M18 19 L18 33 A14 14 0 0 1 5.9 26 Z" fill="#10B981"/><path d="M18 19 L5.9 26 A14 14 0 0 1 5.9 12 Z" fill="#7C3AED"/><path d="M18 19 L5.9 12 A14 14 0 0 1 18 5 Z" fill="#2563EB"/><circle cx="18" cy="19" r="14" stroke="#FDE047" stroke-width="2"/><circle cx="18" cy="19" r="4.2" fill="#0F172A" stroke="#FDE047" stroke-width="2"/><polygon points="18,6.5 14.5,1 21.5,1" fill="#FDE047"/></svg>`,
       wheelLg: `<svg class="w-12 h-12 shrink-0 drop-shadow-[0_0_12px_rgba(245,158,11,0.55)]" viewBox="0 0 36 36" fill="none"><circle cx="18" cy="19" r="14" stroke="#F59E0B" stroke-width="2.5" fill="#0F172A"/><path d="M18 19 L18 5 A14 14 0 0 1 30.1 12 Z" fill="#F59E0B"/><path d="M18 19 L30.1 12 A14 14 0 0 1 30.1 26 Z" fill="#E11D48"/><path d="M18 19 L30.1 26 A14 14 0 0 1 18 33 Z" fill="#0EA5E9"/><path d="M18 19 L18 33 A14 14 0 0 1 5.9 26 Z" fill="#10B981"/><path d="M18 19 L5.9 26 A14 14 0 0 1 5.9 12 Z" fill="#7C3AED"/><path d="M18 19 L5.9 12 A14 14 0 0 1 18 5 Z" fill="#2563EB"/><circle cx="18" cy="19" r="14" stroke="#FDE047" stroke-width="2"/><circle cx="18" cy="19" r="4.2" fill="#0F172A" stroke="#FDE047" stroke-width="2"/><polygon points="18,6.5 14.5,1 21.5,1" fill="#FDE047"/></svg>`
     };
+
+    function showJokerCardVisualOnly(playerName) {
+      $('jokerOverlayPlayer').textContent = playerName || 'المنافس';
+      const overlay = $('jokerOverlay');
+      overlay.classList.remove('hidden');
+      overlay.classList.add('flex');
+      SoundEngine.playJokerMusic();
+      let closed = false;
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        overlay.classList.add('hidden');
+        overlay.classList.remove('flex');
+      };
+      $('btnCloseJokerOverlay').onclick = finish;
+      addTimeout(finish, 2600);
+    }
 
     function renderSetupScreen() {
       clearAllTimers();
@@ -1752,7 +1819,7 @@
             <div class="flex items-center gap-1.5">
               <span class="text-slate-400">تطوير وإعداد:</span>
               <span class="font-black text-amber-300">هشام سالم</span>
-              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.9</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">v1.0</span>
             </div>
             <div class="flex items-center gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 font-bold transition">
@@ -2035,6 +2102,42 @@
       });
     }
 
+    function animateGuestWheelSpin(msg) {
+      const canvas = $('guestWheelCanvas');
+      if (!canvas) return;
+      const startAngle = Number(msg.startAngle) || 0;
+      const targetAngle = Number(msg.targetAngle) || (startAngle + Math.PI * 10);
+      const duration = Number(msg.duration) || 3600;
+      const startTime = performance.now();
+      let lastSegIdx = -1;
+
+      const step = (now) => {
+        const t = Math.min(1, (now - startTime) / duration);
+        const ease = 1 - Math.pow(1 - t, 3);
+        const curAngle = startAngle + (targetAngle - startAngle) * ease;
+        state.wheelAngle = curAngle;
+        drawWheel(canvas, curAngle);
+
+        const segCount = WHEEL_SEGMENTS.length;
+        const segArc = (Math.PI * 2) / segCount;
+        const normalized = (((-Math.PI / 2 - curAngle) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const curIdx = Math.floor(normalized / segArc) % segCount;
+        if (curIdx !== lastSegIdx) {
+          lastSegIdx = curIdx;
+          SoundEngine.playWheelTick();
+        }
+
+        if (t < 1) {
+          requestAnimationFrame(step);
+        } else {
+          SoundEngine.playWheelWin();
+          const rEl = $('guestWheelResult');
+          if (rEl && msg.landedLabel) rEl.textContent = `✨ النتيجة: ${msg.landedLabel} (${msg.landedSub || ''})`;
+        }
+      };
+      requestAnimationFrame(step);
+    }
+
     function applyGuestAnswerReveal(msg) {
       clearAllTimers();
       if (msg.players) {
@@ -2096,7 +2199,8 @@
               <div class="flex flex-col gap-1 min-w-0">
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span class="px-2.5 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-xs font-extrabold text-amber-300">${v.badge}</span>
-                  ${v.jokerActive ? '<span class="px-2 py-0.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-black joker-badge-active">🃏 جوكر +10</span>' : ''}
+                  ${v.totalPts ? `<span class="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-xs font-extrabold text-emerald-300">+${v.totalPts} نقطة</span>` : ''}
+                  ${v.jokerActive ? '<span class="px-2 py-0.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-black joker-badge-active">🃏 جوكر (+20 إجمالي)</span>' : ''}
                 </div>
                 <div class="text-xs font-bold ${canTap ? 'text-emerald-300' : 'text-sky-300'}">
                   ${v.type === 'speed' ? '⚡ اختر الإجابة الأسرع الآن!' : (canTap ? 'دورك الآن للإجابة!' : `يجيب الآن: ${state.players[0].name}`)}
@@ -2193,7 +2297,8 @@
         if ($('btnGuestJoker')) {
           $('btnGuestJoker').addEventListener('click', () => {
             $('btnGuestJoker').disabled = true;
-            activateJokerForActivePlayer(() => OnlineManager.sendAction('joker'));
+            OnlineManager.sendAction('joker');
+            activateJokerForActivePlayer();
           });
         }
         if ($('btnGuestLaunch')) {
@@ -2205,13 +2310,23 @@
       } else if (v.type === 'wheel') {
         const isMe = state.activePlayer === 1;
         $('stage').innerHTML = `
-          <section class="glass-panel gold-border rounded-3xl p-6 text-center animate-enter">
-            <div class="inline-flex items-center gap-2 text-xs font-extrabold text-amber-300 mb-2">${SVG_ICONS.wheel}<span>عجلة الحظ</span></div>
-            <h3 class="text-xl font-black text-white mb-4">${isMe ? (v.respin ? '🔄 سويتش! لف العجلة كمان مرة!' : 'دورك الآن لتدوير العجلة!') : `يدير العجلة الآن: ${state.players[0].name}`}</h3>
-            ${isMe ? `<button id="btnGuestSpin" type="button" class="btn-gold px-8 py-3.5 rounded-2xl text-base">${v.respin ? '🔄 لف العجلة مرة أخرى!' : 'أدر العجلة!'}</button>`
-                   : `<div class="text-xs font-bold text-sky-300 animate-pulse">⏳ جاري تدوير العجلة عند المضيف...</div>`}
+          <section class="glass-panel gold-border rounded-3xl p-5 sm:p-6 text-center animate-enter">
+            <div class="inline-flex items-center justify-center gap-1.5 text-xs font-extrabold text-amber-300 mb-1">${SVG_ICONS.wheel}<span>عجلة الحظ</span></div>
+            <h3 class="text-lg sm:text-xl font-black text-white mb-3">${isMe ? (v.respin ? '🔄 سويتش! لف العجلة كمان مرة!' : 'دورك الآن لتدوير العجلة!') : `يدير العجلة الآن: ${state.players[0].name}`}</h3>
+
+            <div class="relative w-64 h-64 sm:w-72 sm:h-72 mx-auto my-3">
+              <div class="absolute -top-2.5 left-1/2 -translate-x-1/2 z-20 w-0 h-0 border-l-[14px] border-l-transparent border-r-[14px] border-r-transparent border-t-[24px] border-t-amber-300 drop-shadow-lg"></div>
+              <canvas id="guestWheelCanvas" width="320" height="320" class="w-full h-full rounded-full shadow-2xl border-4 border-amber-400/80"></canvas>
+            </div>
+
+            <div id="guestWheelResult" class="min-h-[26px] text-sm font-extrabold text-amber-300 mb-3"></div>
+
+            ${isMe ? `<button id="btnGuestSpin" type="button" class="btn-gold px-8 py-3 rounded-2xl text-base w-full sm:w-auto inline-flex items-center justify-center gap-2">${SVG_ICONS.wheel}<span>${v.respin ? 'لف العجلة مرة أخرى!' : 'أدر العجلة!'}</span></button>`
+                   : `<div class="text-xs font-bold text-sky-300 animate-pulse">⏳ شاهد العجلة وهي تدور...</div>`}
           </section>
         `;
+        const gCanvas = $('guestWheelCanvas');
+        if (gCanvas) drawWheel(gCanvas, v.wheelAngle || state.wheelAngle || 0);
         if ($('btnGuestSpin')) {
           $('btnGuestSpin').addEventListener('click', () => {
             $('btnGuestSpin').disabled = true;
@@ -2259,7 +2374,8 @@
         if ($('btnGuestPostJoker')) {
           $('btnGuestPostJoker').addEventListener('click', () => {
             $('btnGuestPostJoker').disabled = true;
-            activateJokerForActivePlayer(() => OnlineManager.sendAction('joker'));
+            OnlineManager.sendAction('joker');
+            activateJokerForActivePlayer();
           });
         }
         if ($('btnGuestStartWheelQ')) {
@@ -2411,7 +2527,11 @@
           SoundEngine.playCorrect();
           state.players[pIdx].correct++;
           updateHeader();
-          finishSpeed(pIdx, `⚡ الأسرع والأدق! ${state.players[pIdx].name} فاز بسؤال السرعة ويبدأ أولاً في فقرة العلم`);
+          const winMsg = `⚡ الأسرع والأدق! ${state.players[pIdx].name} فاز بسؤال السرعة ويبدأ أولاً في فقرة العلم`;
+          if (OnlineManager.isActive() && OnlineManager.role === 'host') {
+            OnlineManager.sendAnswerReveal(optIdx, qObj.a, true, winMsg);
+          }
+          finishSpeed(pIdx, winMsg);
         } else {
           lockedOut[pIdx] = true;
           if (clickedBtn) clickedBtn.classList.add('wrong');
@@ -2916,7 +3036,7 @@
           : badge;
         OnlineManager.pushState({
           type: 'question', roundIdx: state.roundIdx, activePlayer: state.activePlayer,
-          badge: syncedBadge, question, seconds, jokerActive: state.jokerActiveThisTurn,
+          badge: syncedBadge, question, seconds, totalPts, jokerActive: state.jokerActiveThisTurn,
           penaltyMode: !!penaltyMode,
           penaltyScores: [...state.penaltyScores],
           penaltyHistory: [ [...state.penaltyHistory[0]], [...state.penaltyHistory[1]] ],
@@ -3020,6 +3140,13 @@
         const startTime = performance.now();
         let lastSegIdx = -1;
 
+        // Precompute final landed segment so Guest's spinning wheel matches Host 100%!
+        const finalNorm = (((-Math.PI / 2 - targetAngle) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const finalSeg = WHEEL_SEGMENTS[Math.floor(finalNorm / ((Math.PI * 2) / WHEEL_SEGMENTS.length)) % WHEEL_SEGMENTS.length];
+        if (OnlineManager.isActive() && OnlineManager.role === 'host') {
+          OnlineManager.sendWheelSpin(startAngle, targetAngle, duration, finalSeg.label, finalSeg.sub);
+        }
+
         const animate = (now) => {
           const elapsed = now - startTime;
           const t = Math.min(1, elapsed / duration);
@@ -3054,7 +3181,7 @@
       spinBtn.addEventListener('click', doSpin);
 
       if (OnlineManager.isActive() && OnlineManager.role === 'host') {
-        OnlineManager.pushState({ type: 'wheel', roundIdx: state.roundIdx, activePlayer: state.activePlayer });
+        OnlineManager.pushState({ type: 'wheel', roundIdx: state.roundIdx, activePlayer: state.activePlayer, wheelAngle: state.wheelAngle });
         if (state.activePlayer === 1) {
           spinBtn.disabled = true;
           spinBtn.textContent = `⏳ بانتظار ${player.name} لتدوير العجلة...`;
@@ -3303,7 +3430,7 @@
             spinBtn.disabled = true;
             spinBtn.textContent = `⏳ بانتظار ${player.name} للف العجلة مرة أخرى...`;
           }
-          OnlineManager.pushState({ type: 'wheel', roundIdx: state.roundIdx, activePlayer: 1, respin: true });
+          OnlineManager.pushState({ type: 'wheel', roundIdx: state.roundIdx, activePlayer: 1, respin: true, wheelAngle: state.wheelAngle });
           window._onRemoteSpin = () => { if (triggerRespin) triggerRespin(); };
         } else if (spinBtn) {
           spinBtn.disabled = false;
@@ -3766,7 +3893,7 @@
           <!-- Developer Info Card -->
           <div class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/35">
             <div class="text-xs font-extrabold text-amber-300 mb-1">👨‍💻 عن مطور اللعبة</div>
-            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.9)</span></div>
+            <div class="text-sm font-black text-white mb-2">هشام سالم <span class="text-xs font-normal text-slate-400">(مثقف: تحدي العباقرة v1.0)</span></div>
             <div class="flex flex-wrap gap-2">
               <a href="https://wa.me/201067226317" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold">واتساب: 01067226317</a>
               <a href="https://www.facebook.com/profile.php?id=100026708318533" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/40 text-blue-200 text-xs font-bold">فيسبوك: <span dir="ltr">Hesham Salem</span></a>
@@ -3840,33 +3967,111 @@
       });
     })();
 
-        const VoiceNotes = {
+        const VoiceQueue = {
+      items: [],
+      playing: false,
+      currentAudio: null,
+      enqueue(sender, dataUrl) {
+        if (!dataUrl) return;
+        this.items.push({ sender, dataUrl });
+        this.drain();
+      },
+      drain() {
+        if (this.playing || VoiceNotes.recording || !this.items.length) return;
+        const next = this.items.shift();
+        if (SoundEngine.muted) {
+          showEmoteBubble(next.sender, '🔇', 'أرسل تعليقاً صوتياً (الصوت مكتوم)');
+          return;
+        }
+        this.playing = true;
+        showEmoteBubble(next.sender, '🎙️', 'يتحدث الآن...');
+        try {
+          const audio = new Audio(next.dataUrl);
+          this.currentAudio = audio;
+          audio.volume = Math.max(0.2, Math.min(1, AppSettings.volume));
+          const finish = () => {
+            this.playing = false;
+            this.currentAudio = null;
+            this.drain();
+          };
+          audio.onended = finish;
+          audio.onerror = finish;
+          audio.play().catch(finish);
+        } catch (e) {
+          this.playing = false;
+          this.drain();
+        }
+      }
+    };
+
+    function enqueueIncomingVoice(sender, dataUrl) {
+      VoiceQueue.enqueue(sender, dataUrl);
+    }
+
+    const VoiceNotes = {
       recorder: null,
       stream: null,
       chunks: [],
       recording: false,
       autoStopId: null,
+      countIntervalId: null,
+      secLeft: 5,
       lastSentAt: 0,
+      peerBusy: false,
+      peerBusyTimer: null,
+      wasMutedBeforeRec: false,
 
+      setPeerBusy(busy, senderName = '') {
+        if (this.peerBusyTimer) { clearTimeout(this.peerBusyTimer); this.peerBusyTimer = null; }
+        this.peerBusy = !!busy;
+        if (!this.recording) {
+          const b = $('btnVoiceHeader');
+          const lbl = $('voiceBtnLabel');
+          if (b && lbl) {
+            if (this.peerBusy) {
+              b.disabled = true;
+              b.className = 'py-1.5 px-2.5 rounded-lg bg-slate-800/90 border border-amber-400/50 text-amber-200 text-xs font-extrabold flex items-center justify-center gap-1.5 opacity-90';
+              lbl.textContent = `${senderName || 'المنافس'} يسجل...`;
+              // Safety auto-unlock after 6.5s so lock can never get stuck
+              this.peerBusyTimer = setTimeout(() => this.setPeerBusy(false), 6500);
+            } else {
+              b.disabled = false;
+              b.className = 'py-1.5 px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-100 text-xs font-extrabold flex items-center justify-center gap-1.5 transition';
+              lbl.textContent = 'تحدث صوتياً';
+            }
+          }
+        }
+      },
       _setBtnUI(isRec) {
         const b = $('btnVoiceHeader');
-        if (!b) return;
+        const lbl = $('voiceBtnLabel');
+        if (!b || !lbl) return;
         if (isRec) {
-          b.textContent = '⏹️';
-          b.className = 'w-7 h-7 rounded-lg bg-rose-600 border-2 border-rose-300 flex items-center justify-center text-xs animate-pulse transition';
+          b.disabled = false;
+          b.className = 'py-1.5 px-2.5 rounded-lg bg-rose-600 border-2 border-rose-300 text-white text-xs font-black flex items-center justify-center gap-1.5 animate-pulse transition';
+          b.firstElementChild.textContent = '⏹️';
+          lbl.textContent = `إرسال (${this.secLeft}ث)`;
         } else {
-          b.textContent = '🎙️';
-          b.className = 'w-7 h-7 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 flex items-center justify-center text-xs transition';
+          b.firstElementChild.textContent = '🎙️';
+          this.setPeerBusy(this.peerBusy);
         }
       },
       _cleanupStream() {
         if (this.autoStopId) { clearTimeout(this.autoStopId); this.autoStopId = null; }
+        if (this.countIntervalId) { clearInterval(this.countIntervalId); this.countIntervalId = null; }
         if (this.stream) {
           try { this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
           this.stream = null;
         }
+        if (this.recording) {
+          OnlineManager.sendVoiceState(false);
+          // Restore sound effects after recording finishes (Anti-Echo)
+          SoundEngine.muted = this.wasMutedBeforeRec;
+        }
         this.recording = false;
         this._setBtnUI(false);
+        // Play any queued incoming voice clips now that we stopped recording
+        VoiceQueue.drain();
       },
       async toggle() {
         if (!OnlineManager.isActive()) {
@@ -3875,6 +4080,10 @@
         }
         if (this.recording) {
           try { if (this.recorder && this.recorder.state === 'recording') this.recorder.stop(); } catch (e) { this._cleanupStream(); }
+          return;
+        }
+        if (this.peerBusy || VoiceQueue.playing) {
+          showToast('⏳ انتظر حتى ينتهي صوت منافسك أولاً');
           return;
         }
         const now = Date.now();
@@ -3887,9 +4096,9 @@
           return;
         }
         try {
-          this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
         } catch (err) {
-          showToast('⚠️ يرجى السماح بصلاحية الميكروفون لإرسال تعليق صوتي');
+          showToast('⚠️ يرجى السماح بصلاحية الميكروفون من المتصفح');
           return;
         }
 
@@ -3913,7 +4122,7 @@
           this._cleanupStream();
           if (blob.size < 400) return;
           if (blob.size > 95000) {
-            showToast('⚠️ الرسالة الصوتية طويلة قليلاً، جرّب تعليقاً أقصر (5 ثوانٍ)');
+            showToast('⚠️ الرسالة الصوتية طويلة قليلاً، جرّب تعليقاً أقصر');
             return;
           }
           const reader = new FileReader();
@@ -3927,10 +4136,20 @@
           reader.readAsDataURL(blob);
         };
 
+        // Anti-echo: temporarily mute SFX while recording & lock peer's mic
+        this.wasMutedBeforeRec = SoundEngine.muted;
+        SoundEngine.muted = true;
         this.recording = true;
+        this.secLeft = 5;
         this._setBtnUI(true);
+        OnlineManager.sendVoiceState(true);
         this.recorder.start();
-        showToast('🎙️ جاري التسجيل (حتى 5 ثوانٍ)... اضغط ⏹️ للإرسال');
+
+        this.countIntervalId = setInterval(() => {
+          this.secLeft = Math.max(1, this.secLeft - 1);
+          const lbl = $('voiceBtnLabel');
+          if (lbl && this.recording) lbl.textContent = `إرسال (${this.secLeft}ث)`;
+        }, 1000);
 
         this.autoStopId = setTimeout(() => {
           if (this.recording && this.recorder && this.recorder.state === 'recording') {
@@ -3939,20 +4158,6 @@
         }, 5000);
       }
     };
-
-    function playIncomingVoice(sender, dataUrl) {
-      if (!dataUrl) return;
-      if (SoundEngine.muted) {
-        showEmoteBubble(sender, '🔇', 'أرسل تعليقاً صوتياً (الصوت مكتوم)');
-        return;
-      }
-      showEmoteBubble(sender, '🎙️', 'يتحدث الآن...');
-      try {
-        const audio = new Audio(dataUrl);
-        audio.volume = Math.max(0.2, Math.min(1, AppSettings.volume));
-        audio.play().catch(() => {});
-      } catch (e) {}
-    }
 
     $('btnVoiceHeader').addEventListener('click', () => {
       VoiceNotes.toggle();
