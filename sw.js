@@ -1,5 +1,5 @@
-const CACHE_NAME = 'muthaqqaf-v1-prod2';
-const ASSETS = ['./', './index.html', './questions.json', './manifest.json', './icon-192.png', './icon-512.png'];
+const CACHE_NAME = 'muthaqqaf-v1-1-prod';
+const ASSETS = ['./', './index.html', './questions.json', './manifest.json', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './joker.jpg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)).catch(() => {}));
@@ -15,7 +15,19 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
-  if (!e.request.url.startsWith(self.location.origin)) return;
+  if (!e.request.url.startsWith(self.location.origin)) {
+    // Cache the CDN scripts (Tailwind / confetti / mqtt) after the first online load so the game can open offline.
+    if (/^https:\/\/(cdn\.tailwindcss\.com|cdn\.jsdelivr\.net|unpkg\.com)\//.test(e.request.url)) {
+      e.respondWith(
+        fetch(e.request).then((res) => {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(e.request, copy)).catch(() => {});
+          return res;
+        }).catch(() => caches.match(e.request))
+      );
+    }
+    return;
+  }
   e.respondWith(
     fetch(e.request, { cache: 'no-store' }).then((res) => {
       const copy = res.clone();
