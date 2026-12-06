@@ -1703,7 +1703,7 @@
       addTimeout(finish, 2600);
     }
 
-    function renderSetupScreen() {
+    function renderSetupScreen(animate = true) {
       clearAllTimers();
       OnlineManager.reset();
       $('gameHeader').classList.add('hidden');
@@ -1711,7 +1711,7 @@
       if ($('disconnectBanner')) $('disconnectBanner').classList.add('hidden');
 
       $('stage').innerHTML = `
-        <section class="relative glass-panel gold-border rounded-3xl p-5 sm:p-7 animate-enter">
+        <section class="relative glass-panel gold-border rounded-3xl p-5 sm:p-7 ${animate ? 'animate-enter' : ''}">
           <button type="button" id="btnSettingsSetup" title="الإعدادات" class="absolute top-4 left-4 w-10 h-10 rounded-xl bg-slate-800/90 hover:bg-amber-500/20 border border-slate-600/70 hover:border-amber-400/70 flex items-center justify-center text-slate-200 hover:text-amber-300 transition shadow-md">
             <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
@@ -1835,34 +1835,103 @@
         </section>
       `;
 
+      const syncSetupUI = () => {
+        const modeConfigs = [
+          {
+            id: 'modeAI',
+            active: state.mode === 'ai',
+            btnActive: 'p-2.5 sm:p-3.5 rounded-2xl border-2 transition flex flex-col items-center text-center gap-1.5 bg-amber-500/20 border-amber-400 text-white shadow-lg shadow-amber-500/10',
+            btnIdle: 'p-2.5 sm:p-3.5 rounded-2xl border-2 transition flex flex-col items-center text-center gap-1.5 bg-slate-900/60 border-slate-700 text-slate-300 hover:border-slate-500',
+            iconActive: 'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-amber-400/20 text-amber-300 border border-amber-400/40',
+            iconIdle: 'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-slate-800 text-slate-400 border border-slate-700'
+          },
+          {
+            id: 'modePVP',
+            active: state.mode === 'pvp',
+            btnActive: 'p-2.5 sm:p-3.5 rounded-2xl border-2 transition flex flex-col items-center text-center gap-1.5 bg-amber-500/20 border-amber-400 text-white shadow-lg shadow-amber-500/10',
+            btnIdle: 'p-2.5 sm:p-3.5 rounded-2xl border-2 transition flex flex-col items-center text-center gap-1.5 bg-slate-900/60 border-slate-700 text-slate-300 hover:border-slate-500',
+            iconActive: 'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-sky-400/20 text-sky-300 border border-sky-400/40',
+            iconIdle: 'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-slate-800 text-slate-400 border border-slate-700'
+          },
+          {
+            id: 'modeOnline',
+            active: state.mode === 'online',
+            btnActive: 'p-2.5 sm:p-3.5 rounded-2xl border-2 transition flex flex-col items-center text-center gap-1.5 bg-emerald-500/20 border-emerald-400 text-white shadow-lg shadow-emerald-500/15',
+            btnIdle: 'p-2.5 sm:p-3.5 rounded-2xl border-2 transition flex flex-col items-center text-center gap-1.5 bg-slate-900/60 border-slate-700 text-slate-300 hover:border-slate-500',
+            iconActive: 'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-emerald-400/20 text-emerald-300 border border-emerald-400/40',
+            iconIdle: 'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-slate-800 text-slate-400 border border-slate-700'
+          }
+        ];
+
+        modeConfigs.forEach(cfg => {
+          const btn = $(cfg.id);
+          if (!btn) return;
+          btn.className = cfg.active ? cfg.btnActive : cfg.btnIdle;
+          const iconBox = btn.firstElementChild;
+          if (iconBox) iconBox.className = cfg.active ? cfg.iconActive : cfg.iconIdle;
+        });
+
+        const p2Wrap = $('p2InputWrap');
+        const inputP2 = $('inputP2');
+        const p2Label = p2Wrap ? p2Wrap.querySelector('label') : null;
+        if (p2Wrap) p2Wrap.classList.toggle('hidden', state.mode === 'online');
+        if (p2Label) p2Label.textContent = state.mode === 'ai' ? 'اسم الخصم (الكمبيوتر)' : 'اسم المتسابق الثاني';
+        if (inputP2) {
+          if (state.mode === 'ai') {
+            inputP2.value = 'الكمبيوتر';
+            inputP2.readOnly = true;
+            inputP2.classList.add('opacity-70');
+          } else {
+            if (inputP2.value === 'الكمبيوتر') inputP2.value = 'المتسابق الثاني';
+            inputP2.readOnly = false;
+            inputP2.classList.remove('opacity-70');
+          }
+        }
+
+        const aiDiffWrap = $('aiDiffWrap');
+        if (aiDiffWrap) aiDiffWrap.classList.toggle('hidden', state.mode !== 'ai');
+
+        document.querySelectorAll('.qdiff-btn').forEach(btn => {
+          const active = btn.dataset.qdiff === state.qDiff;
+          btn.className = 'qdiff-btn py-2.5 px-1.5 sm:px-3 rounded-xl border-2 text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-1.5 whitespace-nowrap ' +
+            (active ? 'bg-sky-500/25 border-sky-400 text-white shadow-md shadow-sky-500/15' : 'bg-slate-900/60 border-slate-700 text-slate-300 hover:border-slate-500');
+        });
+
+        document.querySelectorAll('.aidiff-btn').forEach(btn => {
+          const active = btn.dataset.aidiff === state.aiDiff;
+          btn.className = 'aidiff-btn py-2.5 px-1.5 sm:px-3 rounded-xl border-2 text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-1.5 whitespace-nowrap ' +
+            (active ? 'bg-rose-500/25 border-rose-400 text-white shadow-md shadow-rose-500/15' : 'bg-slate-900/60 border-slate-700 text-slate-300 hover:border-slate-500');
+        });
+      };
+
       $('modeAI').addEventListener('click', () => {
         SoundEngine.init();
         state.mode = 'ai';
         state.players[1].name = 'الكمبيوتر';
-        renderSetupScreen();
+        syncSetupUI();
       });
       $('modePVP').addEventListener('click', () => {
         SoundEngine.init();
         state.mode = 'pvp';
         if (state.players[1].name === 'الكمبيوتر') state.players[1].name = 'المتسابق الثاني';
-        renderSetupScreen();
+        syncSetupUI();
       });
       $('modeOnline').addEventListener('click', () => {
         SoundEngine.init();
         state.mode = 'online';
-        renderSetupScreen();
+        syncSetupUI();
       });
 
       document.querySelectorAll('.qdiff-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           state.qDiff = btn.dataset.qdiff;
-          renderSetupScreen();
+          syncSetupUI();
         });
       });
       document.querySelectorAll('.aidiff-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           state.aiDiff = btn.dataset.aidiff;
-          renderSetupScreen();
+          syncSetupUI();
         });
       });
 
